@@ -18,14 +18,14 @@ pub struct Molecule {
 }
 
 pub fn read_xyz_file<T: AsRef<Path>>(path: &T) -> Result<Vec<Molecule>, Box<dyn Error>> {
-    let mut molecules = Vec::<Molecule>::new();
-
     let file = File::open(path)?;
     let reader = BufReader::new(file);
     let mut lines = reader.lines();
 
-    let num_atoms: usize = lines.next().unwrap()?.parse().unwrap();
-    let comment: String = lines.next().unwrap()?;
+    let mut molecules = Vec::new();
+
+    let num_atoms = lines.next().unwrap()?.parse()?;
+    let comment = lines.next().unwrap()?;
 
     let mut atoms = Vec::new();
     for _ in 0..num_atoms {
@@ -33,19 +33,16 @@ pub fn read_xyz_file<T: AsRef<Path>>(path: &T) -> Result<Vec<Molecule>, Box<dyn 
         let mut split = line.split_whitespace();
 
         let element = split.next().unwrap().to_string();
-        let x: f64 = split.next().unwrap().parse().unwrap();
-        let y: f64 = split.next().unwrap().parse().unwrap();
-        let z: f64 = split.next().unwrap().parse().unwrap();
+        let x = split.next().unwrap().parse()?;
+        let y = split.next().unwrap().parse()?;
+        let z = split.next().unwrap().parse()?;
 
         let atom = Atom { element, x, y, z };
         atoms.push(atom);
     }
 
     let molecule = Molecule { comment, atoms };
-
     molecules.push(molecule);
-
-    println!("{molecules:?}");
 
     Ok(molecules)
 }
