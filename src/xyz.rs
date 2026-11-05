@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Lines};
 use std::path::Path;
@@ -20,6 +19,18 @@ pub struct Molecule {
 #[derive(Debug)]
 struct EofError;
 
+pub fn read_xyz_file<T: AsRef<Path>>(path: &T) -> Vec<Molecule> {
+    let file = File::open(path).unwrap();
+    let reader = BufReader::new(file);
+    let mut lines = reader.lines();
+
+    let mut molecules = Vec::new();
+    while let Ok(molecule) = read_molecule(&mut lines) {
+        molecules.push(molecule);
+    }
+    molecules
+}
+
 fn read_molecule(lines: &mut Lines<BufReader<File>>) -> Result<Molecule, EofError> {
     let num_atoms = lines.next().ok_or(EofError)?.unwrap().parse().unwrap();
     let comment = lines.next().unwrap().unwrap();
@@ -40,27 +51,4 @@ fn read_molecule(lines: &mut Lines<BufReader<File>>) -> Result<Molecule, EofErro
 
     let molecule = Molecule { comment, atoms };
     Ok(molecule)
-
-    // unwrap, unwrap, unwrap, ...
-}
-
-pub fn read_xyz_file<T: AsRef<Path>>(path: &T) -> Result<Vec<Molecule>, Box<dyn Error>> {
-    let file = File::open(path)?;
-    let reader = BufReader::new(file);
-    let mut lines = reader.lines();
-
-    let mut molecules = Vec::new();
-
-    loop {
-        let molecule = match read_molecule(&mut lines) {
-            Ok(molecule) => molecule,
-            Err(error) => {
-                break;
-            }
-        };
-
-        molecules.push(molecule);
-    }
-
-    Ok(molecules)
 }
