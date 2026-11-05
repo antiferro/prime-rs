@@ -7,8 +7,7 @@ use crate::xyz::read_xyz_file;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let path = Path::new(&args[1]);
-    let _molecules = read_xyz_file(path);
+    let _molecules = read_xyz_file(&args[1]);
 
     Ok(())
 }
