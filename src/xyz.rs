@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Lines};
 use std::path::Path;
 
 #[derive(Debug)]
@@ -17,6 +17,33 @@ pub struct Molecule {
     atoms: Vec<Atom>,
 }
 
+#[derive(Debug)]
+struct EofError;
+
+fn read_molecule(lines: &mut Lines<BufReader<File>>) -> Result<Molecule, EofError> {
+    let num_atoms = lines.next().ok_or(EofError)?.unwrap().parse().unwrap();
+    let comment = lines.next().unwrap().unwrap();
+
+    let mut atoms = Vec::new();
+    for _ in 0..num_atoms {
+        let line = lines.next().unwrap().unwrap();
+        let mut split = line.split_whitespace();
+
+        let element = split.next().unwrap().to_string();
+        let x = split.next().unwrap().parse().unwrap();
+        let y = split.next().unwrap().parse().unwrap();
+        let z = split.next().unwrap().parse().unwrap();
+
+        let atom = Atom { element, x, y, z };
+        atoms.push(atom);
+    }
+
+    let molecule = Molecule { comment, atoms };
+    Ok(molecule)
+
+    // unwrap, unwrap, unwrap, ...
+}
+
 pub fn read_xyz_file<T: AsRef<Path>>(path: &T) -> Result<Vec<Molecule>, Box<dyn Error>> {
     let file = File::open(path)?;
     let reader = BufReader::new(file);
@@ -24,25 +51,16 @@ pub fn read_xyz_file<T: AsRef<Path>>(path: &T) -> Result<Vec<Molecule>, Box<dyn 
 
     let mut molecules = Vec::new();
 
-    let num_atoms = lines.next().unwrap()?.parse()?;
-    let comment = lines.next().unwrap()?;
+    loop {
+        let molecule = match read_molecule(&mut lines) {
+            Ok(molecule) => molecule,
+            Err(error) => {
+                break;
+            }
+        };
 
-    let mut atoms = Vec::new();
-    for _ in 0..num_atoms {
-        let line = lines.next().unwrap()?;
-        let mut split = line.split_whitespace();
-
-        let element = split.next().unwrap().to_string();
-        let x = split.next().unwrap().parse()?;
-        let y = split.next().unwrap().parse()?;
-        let z = split.next().unwrap().parse()?;
-
-        let atom = Atom { element, x, y, z };
-        atoms.push(atom);
+        molecules.push(molecule);
     }
-
-    let molecule = Molecule { comment, atoms };
-    molecules.push(molecule);
 
     Ok(molecules)
 }
