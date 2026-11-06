@@ -3,5 +3,5 @@ name = "prime"
 edition = "2024"
 
 [dependencies]
-tenferro-runtime = "0.10"
 antiferro-pretty = { git = "https://github.com/krswm/antiferro-pretty.git" }
+tenferro-runtime = "0.10"
