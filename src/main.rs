@@ -73,32 +73,55 @@ fn main() -> Result<(), Box<dyn Error>> {
     // edge_index = [[0, 1, 1, 2], [1, 0, 2, 1]]
     // than means, 0 connects to 1, 1 connects to 0, 1 connects to 2, and 2 connects to 1.
     // Note it's bidirectional (redundant).
-    let edge_index = {
+    let (edge_index, lengths, vectors) = {
         let cutoff = 3.0;
+
         let mut indices1 = Vec::<i32>::new();
         let mut indices2 = Vec::<i32>::new();
+        let mut lengths = Vec::new();
+        let mut xs = Vec::new();
+        let mut ys = Vec::new();
+        let mut zs = Vec::new();
+
         for (index1, atom1) in molecule.atoms.clone().into_iter().enumerate() {
             for (index2, atom2) in molecule.atoms.clone().into_iter().enumerate() {
                 if index1 == index2 {
                     continue;
                 };
-                let distance_squared = (atom2.x - atom1.x) * (atom2.x - atom1.x)
-                    + (atom2.y - atom1.y) * (atom2.y - atom1.y)
-                    + (atom2.z - atom1.z) * (atom2.z - atom1.z);
-                if distance_squared <= cutoff * cutoff {
+
+                let x = atom2.x - atom1.x;
+                let y = atom2.y - atom1.y;
+                let z = atom2.z - atom1.z;
+
+                let length = x * x + y * y + z * z;
+
+                if length <= cutoff {
                     indices1.push(index1 as i32);
                     indices2.push(index2 as i32);
+                    lengths.push(length);
+                    xs.push(x);
+                    ys.push(y);
+                    zs.push(z);
                 }
             }
         }
-        let colmaj = [&indices1[..], &indices2[..]]
+
+        let edge_index_colmaj = [&indices1[..], &indices2[..]]
             .concat()
             .into_iter()
             .collect();
-        Tensor::from_vec_col_major(vec![indices1.len(), 2], colmaj)?
+        let vectors_colmaj = [&xs[..], &ys[..], &zs[..]].concat().into_iter().collect();
+
+        (
+            Tensor::from_vec_col_major(vec![lengths.len(), 2], edge_index_colmaj)?,
+            Tensor::from_vec_col_major(vec![lengths.len()], lengths.clone())?,
+            Tensor::from_vec_col_major(vec![lengths.len(), 3], vectors_colmaj)?,
+        )
     };
 
     edge_index.print()?;
+    lengths.print()?;
+    vectors.print()?;
 
     Ok(())
 }
