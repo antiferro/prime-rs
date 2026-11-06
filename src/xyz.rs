@@ -2,21 +2,21 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Lines};
 use std::path::Path;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Atom {
-    element: String,
-    x: f64,
-    y: f64,
-    z: f64,
+    pub element: String,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Molecule {
-    comment: String,
-    atoms: Vec<Atom>,
+    pub comment: String,
+    pub atoms: Vec<Atom>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct EofError;
 
 pub fn read_xyz_file<T: AsRef<Path>>(path: &T) -> Vec<Molecule> {
