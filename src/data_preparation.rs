@@ -31,9 +31,7 @@ pub fn prepare_data(molecule: Molecule) -> (Tensor, Tensor, Tensor, Tensor, Tens
         let mut indices1 = Vec::<i32>::new();
         let mut indices2 = Vec::<i32>::new();
         let mut lengths = Vec::new();
-        let mut xs = Vec::new();
-        let mut ys = Vec::new();
-        let mut zs = Vec::new();
+        let mut vectors_colmaj = Vec::new();
 
         for (index1, atom1) in molecule.atoms.clone().into_iter().enumerate() {
             for (index2, atom2) in molecule.atoms.clone().into_iter().enumerate() {
@@ -51,9 +49,9 @@ pub fn prepare_data(molecule: Molecule) -> (Tensor, Tensor, Tensor, Tensor, Tens
                     indices1.push(index1 as i32);
                     indices2.push(index2 as i32);
                     lengths.push(length);
-                    xs.push(x);
-                    ys.push(y);
-                    zs.push(z);
+                    vectors_colmaj.push(x);
+                    vectors_colmaj.push(y);
+                    vectors_colmaj.push(z);
                 }
             }
         }
@@ -62,12 +60,11 @@ pub fn prepare_data(molecule: Molecule) -> (Tensor, Tensor, Tensor, Tensor, Tens
             .concat()
             .into_iter()
             .collect();
-        let vectors_colmaj = [&xs[..], &ys[..], &zs[..]].concat().into_iter().collect();
 
         (
             Tensor::from_vec_col_major(vec![lengths.len(), 2], edge_index_colmaj).unwrap(),
-            Tensor::from_vec_col_major(vec![lengths.len()], lengths.clone()).unwrap(),
-            Tensor::from_vec_col_major(vec![lengths.len(), 3], vectors_colmaj).unwrap(),
+            Tensor::from_vec_col_major(vec![1, lengths.len()], lengths.clone()).unwrap(),
+            Tensor::from_vec_col_major(vec![3, lengths.len()], vectors_colmaj).unwrap(),
         )
     };
 
