@@ -5,9 +5,9 @@ use std::path::Path;
 #[derive(Clone, Debug)]
 pub struct Atom {
     pub element: String,
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
+    pub x: f64, // ångstroms
+    pub y: f64, // ångstroms
+    pub z: f64, // ångstroms
 }
 
 #[derive(Clone, Debug)]

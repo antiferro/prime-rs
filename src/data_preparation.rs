@@ -2,7 +2,7 @@ use tenferro_runtime::Tensor;
 
 use crate::xyz::Molecule;
 
-pub fn prepare_data(molecule: Molecule) -> (Tensor, Tensor, Tensor, Tensor, Tensor) {
+pub fn prepare_data(molecule: Molecule, cutoff: f64) -> (Tensor, Tensor, Tensor, Tensor, Tensor) {
     let positions = {
         let mut colmaj = Vec::new();
         for atom in &molecule.atoms {
@@ -26,8 +26,6 @@ pub fn prepare_data(molecule: Molecule) -> (Tensor, Tensor, Tensor, Tensor, Tens
     };
 
     let (edge_index, lengths, vectors) = {
-        let cutoff = 3.0;
-
         let mut indices1 = Vec::<i32>::new();
         let mut indices2 = Vec::<i32>::new();
         let mut lengths = Vec::new();
