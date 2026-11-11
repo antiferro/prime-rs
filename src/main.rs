@@ -70,7 +70,58 @@ fn main() -> Result<(), Box<dyn Error>> {
         Tensor::from_vec_col_major(vec![9, num_edges], colmaj)?
     };
 
+    println!("edge_attributes");
     edge_attributes.print()?;
+
+    // According to the reference implementation, the shape is [num_edge (74), num_bessel_func (8)].
+    // Ref: mace's source code (python), mace/modules/blocks.py, `RadialEmbeddingBlock`.
+    let _edge_features = {
+        // `edge_features` is constructed from:
+        // - `lengths`
+        // - `node_attrs`
+        // - `edge_index`
+
+        // In the reference implementation,
+        // - radial_type is "bessel" (the default)
+        // - distance_transform is "None" (the default)
+        // - apply_cutoff is True (the default)
+        // - num_polynomial_cutoff is 6
+        // - r_max is same as `cutoff`.
+        // Ref: mace's source code, mace/modules/model.py, `MACE` class.
+
+        // BesselBasis and PolynomialCutoff is in mace/modules/radial.py.
+
+        // ???
+
+        // My clone of `mace.radial.BesselBasis`.
+        let radial = {
+            let r_max = cutoff;
+            let num_basis = 8usize;
+
+            let bessel_weights = Tensor::from_vec_col_major(
+                vec![num_basis, 1],
+                (1..(num_basis + 1)).into_iter().map(|a| a as f64).collect(),
+            )?
+            .scale_real(std::f64::consts::PI / r_max, &mut engine)?; // [num_basis, 1]
+
+            // lengths [1, num_edges]
+
+            bessel_weights
+                .mul(&lengths, &mut engine)? // [num_basis,num_edges]
+                .sin(&mut engine)?
+                .div(&lengths, &mut engine)?
+                .scale_real((2.0 / r_max).sqrt(), &mut engine)?
+        };
+
+        println!("radial");
+        radial.print()?;
+
+        // Tensor::from_vec_col_major(vec![8, num_edges], colmaj)?
+        ()
+    };
+
+    // println!("edge_features");
+    // edge_features.print()?;
 
     Ok(())
 }
