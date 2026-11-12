@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // According to the reference implementation, the shape is [num_edge (74), num_bessel_func (8)].
     // Ref: mace's source code (python), mace/modules/blocks.py, `RadialEmbeddingBlock`.
-    let _edge_features = {
+    let edge_features = {
         // `edge_features` is constructed from:
         // - `lengths`
         // - `node_attrs`
@@ -116,12 +116,57 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("radial");
         radial.print()?;
 
-        // Tensor::from_vec_col_major(vec![8, num_edges], colmaj)?
-        ()
+        // My colne of `mace.radial.PolynomialCutoff`.
+        let pcutoff = {
+            let r_max = cutoff;
+            let p = 6;
+            let r_over_r_max = lengths.scale_real(1.0 / r_max, &mut engine)?;
+
+            // TODO (?): In the reference implementation (original MACE, python)
+            // there is `envelope * (x < r_max)`.
+            // What is `x < r_max` for?
+            // `x` is supposed to be `length` which is already cutoffed by r_max,
+            // so what is it for?
+            // `x < r_max` is not implemented here.
+
+            Tensor::from_vec_col_major(vec![], vec![1.0])?
+                .sub(
+                    &r_over_r_max
+                        .pow(
+                            &Tensor::from_vec_col_major(vec![], vec![p as f64])?,
+                            &mut engine,
+                        )?
+                        .scale_real(((p + 1) * (p + 2) / 2) as f64, &mut engine)?, // one of p + 1 or p + 2 is even so it can divisible by two, still int
+                    &mut engine,
+                )?
+                .add(
+                    &r_over_r_max
+                        .pow(
+                            &Tensor::from_vec_col_major(vec![], vec![(p + 1) as f64])?,
+                            &mut engine,
+                        )?
+                        .scale_real((p * (p + 2)) as f64, &mut engine)?,
+                    &mut engine,
+                )?
+                .sub(
+                    &r_over_r_max
+                        .pow(
+                            &Tensor::from_vec_col_major(vec![], vec![(p + 2) as f64])?,
+                            &mut engine,
+                        )?
+                        .scale_real((p * (p + 1) / 2) as f64, &mut engine)?,
+                    &mut engine,
+                )?
+        };
+
+        println!("pcutoff");
+        pcutoff.print()?;
+
+        radial.mul(&pcutoff, &mut engine)?
     };
 
-    // println!("edge_features");
-    // edge_features.print()?;
+    println!("edge_features");
+    edge_features.print()?;
 
     Ok(())
 }
