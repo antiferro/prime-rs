@@ -168,5 +168,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("edge_features");
     edge_features.print()?;
 
+    // Node embedding
+    // At this point, it's mysterious for me because
+    // the reference implementation (python mace) gives me
+    // different result each time.
+    // The same element has same rows though.
+    // Maybe it's sampled randomly as the initial condition?
+
+    // mace/modules/blocks.py (the reference implementation) has LinearNodeEmbeddingBlock.
+    // mace/modules/wrapper_ops.py (the ref implementation) has Linear (not torch nn linear).
+    // o3.Linear?
+    // `irreps_in` and `irreps_out` are o3.Irreps
+
+    // ???
+
     Ok(())
 }
