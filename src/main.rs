@@ -1,4 +1,3 @@
-mod data_preparation;
 mod xyz;
 
 use std::error::Error;
@@ -7,7 +6,6 @@ use antiferro_pretty::Pretty;
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{Tensor, TensorSessionOpsExt};
 
-use crate::data_preparation::prepare_data;
 use crate::xyz::read_xyz_file;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -18,28 +16,97 @@ fn main() -> Result<(), Box<dyn Error>> {
         molecules[0].clone()
     };
 
+    let positions = {
+        let mut colmaj = Vec::new();
+        for atom in &molecule.atoms {
+            colmaj.push(atom.x);
+            colmaj.push(atom.y);
+            colmaj.push(atom.z);
+        }
+        Tensor::from_vec_col_major(vec![3, molecule.atoms.len()], colmaj)?
+    }; // [3, num_atoms]
+    println!("positions");
+    positions.print()?;
+
+    let node_attrs = {
+        let mut colmaj = Vec::new();
+        let elements = ["H", "C", "O"];
+        for atom in &molecule.atoms {
+            for element in &elements {
+                colmaj.push(if atom.element == *element { 1.0 } else { 0.0 });
+            }
+        }
+        Tensor::from_vec_col_major(vec![elements.len(), molecule.atoms.len()], colmaj)?
+    }; // [num_elements, num_atoms]
+    println!("node_attrs");
+    node_attrs.print()?;
+
     let cutoff = 3.0; // ångstroms
 
-    let (positions, node_attrs, edge_index, lengths, vectors) = prepare_data(molecule, cutoff);
+    let (num_edges, edge_index, lengths, vectors) = {
+        let mut indices1 = Vec::new();
+        let mut indices2 = Vec::new();
+        let mut lengths_colmaj = Vec::new();
+        let mut vectors_colmaj = Vec::new();
+        let mut num_edges = 0;
 
-    positions.print()?;
-    node_attrs.print()?;
+        for (index1, atom1) in molecule.atoms.iter().enumerate() {
+            for (index2, atom2) in molecule.atoms.iter().enumerate() {
+                if index1 == index2 {
+                    continue;
+                };
+
+                let delta_x = atom2.x - atom1.x;
+                let delta_y = atom2.y - atom1.y;
+                let delta_z = atom2.z - atom1.z;
+
+                let length = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
+
+                if length > cutoff {
+                    continue;
+                }
+
+                indices1.push(index1 as i32);
+                indices2.push(index2 as i32);
+                lengths_colmaj.push(length);
+                vectors_colmaj.push(delta_x);
+                vectors_colmaj.push(delta_y);
+                vectors_colmaj.push(delta_z);
+                num_edges += 1;
+            }
+        }
+
+        let mut edge_index_colmaj = Vec::new();
+        edge_index_colmaj.append(&mut indices1);
+        edge_index_colmaj.append(&mut indices2);
+
+        (
+            num_edges,
+            Tensor::from_vec_col_major(vec![num_edges, 2], edge_index_colmaj)?,
+            Tensor::from_vec_col_major(vec![1, num_edges], lengths_colmaj)?,
+            Tensor::from_vec_col_major(vec![3, num_edges], vectors_colmaj)?,
+        )
+    };
+
+    // [num_edges, 2]
+    println!("edge_index");
     edge_index.print()?;
+
+    // [1, num_edges]
+    println!("lengths");
     lengths.print()?;
+
+    // [3, num_edges]
+    println!("vectors");
     vectors.print()?;
-
-    // Embeddings.
-    // I ran the Python reference implementation and the value of `initial_node_features` is different each run.
-    // Is there randomness in the embeddings step?
-    // `edge_features` and `edge_attributes` are same each run.
-
-    let num_edges = lengths.shape()[1];
 
     let mut engine = CpuEngine::serial();
 
-    let edge_attributes = {
-        let unit_vectors = vectors.div(&lengths, &mut engine)?;
+    let unit_vectors = vectors.div(&lengths, &mut engine)?; // [3, num_edges]
+    println!("unit_vectors");
+    unit_vectors.print()?;
 
+    let edge_attributes = {
         let mut colmaj = Vec::new();
         for node_index in 0..num_edges {
             let ex = unit_vectors.get::<f64>(&[0, node_index])?;
@@ -66,121 +133,67 @@ fn main() -> Result<(), Box<dyn Error>> {
             colmaj.push(y23);
             colmaj.push(y24);
         }
-
         Tensor::from_vec_col_major(vec![9, num_edges], colmaj)?
-    };
-
+    }; // [9, num_edges]
     println!("edge_attributes");
     edge_attributes.print()?;
 
-    // According to the reference implementation, the shape is [num_edge (74), num_bessel_func (8)].
-    // Ref: mace's source code (python), mace/modules/blocks.py, `RadialEmbeddingBlock`.
-    let edge_features = {
-        // `edge_features` is constructed from:
-        // - `lengths`
-        // - `node_attrs`
-        // - `edge_index`
+    let radial = {
+        let num_basis = 8;
 
-        // In the reference implementation,
-        // - radial_type is "bessel" (the default)
-        // - distance_transform is "None" (the default)
-        // - apply_cutoff is True (the default)
-        // - num_polynomial_cutoff is 6
-        // - r_max is same as `cutoff`.
-        // Ref: mace's source code, mace/modules/model.py, `MACE` class.
+        let a = Tensor::from_vec_col_major(
+            vec![num_basis, 1],
+            (1..(num_basis as i32 + 1)).map(f64::from).collect(),
+        )?
+        .scale_real(std::f64::consts::PI / cutoff, &mut engine)?; // [num_basis, 1]
 
-        // BesselBasis and PolynomialCutoff is in mace/modules/radial.py.
+        let a = a.mul(&lengths, &mut engine)?; // [num_basis, num_edges]
 
-        // ???
+        a.sin(&mut engine)?
+            .div(&lengths, &mut engine)?
+            .scale_real((2.0 / cutoff).sqrt(), &mut engine)?
+    }; // [num_basis, num_edges]
+    println!("radial");
+    radial.print()?;
 
-        // My clone of `mace.radial.BesselBasis`.
-        let radial = {
-            let r_max = cutoff;
-            let num_basis = 8usize;
+    let fcut = {
+        // TODO: In mace-torch, there is `x < r_max`.
 
-            let bessel_weights = Tensor::from_vec_col_major(
-                vec![num_basis, 1],
-                (1..(num_basis + 1)).into_iter().map(|a| a as f64).collect(),
+        let p = 6;
+        let a = lengths.scale_real(1.0 / cutoff, &mut engine)?; // r / r_max
+
+        Tensor::from_vec_col_major(vec![], vec![1.0])?
+            .sub(
+                &a.pow(
+                    &Tensor::from_vec_col_major(vec![], vec![p as f64])?,
+                    &mut engine,
+                )?
+                .scale_real(((p + 1) * (p + 2) / 2) as f64, &mut engine)?,
+                &mut engine,
             )?
-            .scale_real(std::f64::consts::PI / r_max, &mut engine)?; // [num_basis, 1]
-
-            // lengths [1, num_edges]
-
-            bessel_weights
-                .mul(&lengths, &mut engine)? // [num_basis,num_edges]
-                .sin(&mut engine)?
-                .div(&lengths, &mut engine)?
-                .scale_real((2.0 / r_max).sqrt(), &mut engine)?
-        };
-
-        println!("radial");
-        radial.print()?;
-
-        // My colne of `mace.radial.PolynomialCutoff`.
-        let pcutoff = {
-            let r_max = cutoff;
-            let p = 6;
-            let r_over_r_max = lengths.scale_real(1.0 / r_max, &mut engine)?;
-
-            // TODO (?): In the reference implementation (original MACE, python)
-            // there is `envelope * (x < r_max)`.
-            // What is `x < r_max` for?
-            // `x` is supposed to be `length` which is already cutoffed by r_max,
-            // so what is it for?
-            // `x < r_max` is not implemented here.
-
-            Tensor::from_vec_col_major(vec![], vec![1.0])?
-                .sub(
-                    &r_over_r_max
-                        .pow(
-                            &Tensor::from_vec_col_major(vec![], vec![p as f64])?,
-                            &mut engine,
-                        )?
-                        .scale_real(((p + 1) * (p + 2) / 2) as f64, &mut engine)?, // one of p + 1 or p + 2 is even so it can divisible by two, still int
+            .add(
+                &a.pow(
+                    &Tensor::from_vec_col_major(vec![], vec![(p + 1) as f64])?,
                     &mut engine,
                 )?
-                .add(
-                    &r_over_r_max
-                        .pow(
-                            &Tensor::from_vec_col_major(vec![], vec![(p + 1) as f64])?,
-                            &mut engine,
-                        )?
-                        .scale_real((p * (p + 2)) as f64, &mut engine)?,
+                .scale_real((p * (p + 2)) as f64, &mut engine)?,
+                &mut engine,
+            )?
+            .sub(
+                &a.pow(
+                    &Tensor::from_vec_col_major(vec![], vec![(p + 2) as f64])?,
                     &mut engine,
                 )?
-                .sub(
-                    &r_over_r_max
-                        .pow(
-                            &Tensor::from_vec_col_major(vec![], vec![(p + 2) as f64])?,
-                            &mut engine,
-                        )?
-                        .scale_real((p * (p + 1) / 2) as f64, &mut engine)?,
-                    &mut engine,
-                )?
-        };
+                .scale_real((p * (p + 1) / 2) as f64, &mut engine)?,
+                &mut engine,
+            )?
+    }; // [1, num_edges]
+    println!("fcut");
+    fcut.print()?;
 
-        println!("pcutoff");
-        pcutoff.print()?;
-
-        radial.mul(&pcutoff, &mut engine)?
-    };
-
+    let edge_features = radial.mul(&fcut, &mut engine)?; // [num_basis, num_edges]
     println!("edge_features");
     edge_features.print()?;
-
-    // Node embedding
-    // At this point, it's mysterious for me because
-    // the reference implementation (python mace) gives me
-    // different result each time.
-    // The same element has same rows though.
-    // Maybe it's sampled randomly as the initial condition?
-
-    // mace/modules/blocks.py (the reference implementation) has LinearNodeEmbeddingBlock.
-    // mace/modules/wrapper_ops.py (the ref implementation) has Linear (not torch nn linear).
-    // o3.Linear?
-    // `irreps_in` and `irreps_out` are o3.Irreps
-
-    // ???
 
     Ok(())
 }

@@ -10,6 +10,7 @@ pub struct Atom {
     pub z: f64, // ångstroms
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct Molecule {
     pub comment: String,
