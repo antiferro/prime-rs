@@ -1,1 +1,5 @@
+mace-torch
 matplotlib
+numpy
+safetensors
+torch
