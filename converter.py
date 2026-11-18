@@ -51,8 +51,10 @@ def _main() -> None:
 
     # Then I'll convert it to safetensors!
 
+    # TODO: Should I load scalars like r_max as tenferro or f64?
     tensors = {
         "atomic_numbers": model.atomic_numbers,
+        "r_max": model.r_max,
     }
     safetensors.torch.save_file(tensors, args.out_path)
 

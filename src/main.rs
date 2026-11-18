@@ -201,10 +201,43 @@ fn _main() -> Result<(), Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
 
-    let in_path = &args[1];
-    let args: Vec<String> = std::env::args().collect();
-    let tensors = safetenferro::load_safetensors_permuted(in_path)?;
-    tensors["atomic_numbers"].print()?;
+    let configs_path = &args[1]; // .xyz
+    let model_path = &args[2]; // .safetensors (use converter.py to convert a .model!)
+
+    // .xyz may contains multiple molecules.
+    // The original mace code seems to calculate them in parallel.
+    // For now, my engine only calculates the first molecule
+    let atoms = {
+        let molecules = read_xyz_file(&args[1]);
+        molecules[0].clone()
+    };
+
+    let model = safetenferro::load_safetensors_permuted(model_path)?;
+
+    let names = ["atomic_numbers", "r_max"];
+    for name in names {
+        println!("{name}");
+        model[name].print()?;
+    }
+
+    // `data.AtomicData.from_config` from the official Python implementation mace
+    // It returns an instance of AtomicData with a lot of fields (35)!
+    // And I'm not sure, for usual inference workflow, whether
+    // all of them are needed.
+    // so, I'll implement each field
+    // as I found the field
+    // is actually needed for the computation.
+
+    // `get_model_output` (from mace/cli/eval_configs.py from the official python mace)
+    // This line does all the inference work!
+    // Where is this function from? -> in the same file.
+    //
+    // `model(batch, **forward_args)` (from get_model_output, from python mace)
+    // The architecture is already inside the pickle model perhaps?
+    // The `print` of the `model` shows `ScaleShiftMACE` so
+    // do I have to learn from it?
+    // It's on mace/modules/models.py
+    // ok it becomes clearer gradually!
 
     Ok(())
 }
