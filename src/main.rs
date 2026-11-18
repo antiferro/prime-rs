@@ -214,7 +214,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let model = safetenferro::load_safetensors_permuted(model_path)?;
 
-    let names = ["atomic_numbers", "r_max"];
+    let names = [
+        "atomic_numbers",
+        "r_max",
+        "scale_shift_scale",
+        "scale_shift_shift",
+    ];
     for name in names {
         println!("{name}");
         model[name].print()?;
@@ -238,6 +243,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     // do I have to learn from it?
     // It's on mace/modules/models.py
     // ok it becomes clearer gradually!
+    //
+    // The problem is, although the same code is available
+    // on mace/modules/model.py (maybe for training)
+    // but if the architecture code is inside the model,
+    // how do I practice my usual
+    // "read and understant code written by other people" workflow
+    // (that is, put `print` for each statements)?
+    // Maybe don't use the `model` call and
+    // instead extract model parameter tensors
+    // from .model
+    // and then put these tensors into the models.py?
+    // I hope it works...
+    //
+    // ScaleShiftMACE has two parameters for the constructor.
+    // atomic_inter_scale?
+    // atomic_inter_shift?
+    // ScaleShiftBlock.
+    // -> I can access them by model.scale_shift.{scale,shift}
+    // Are they hyperparameters or learned parameters?
 
     Ok(())
 }

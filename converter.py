@@ -43,18 +43,12 @@ def _main() -> None:
     # That's TODO for future me!
     model = torch.load(args.in_path, map_location="cpu", weights_only=False)
 
-    print(model)
-
-    # I need the element number (Z) table.
-
-    print(f"\x1b[31m{model.atomic_numbers}\x1b[39m")
-
-    # Then I'll convert it to safetensors!
-
     # TODO: Should I load scalars like r_max as tenferro or f64?
     tensors = {
         "atomic_numbers": model.atomic_numbers,
         "r_max": model.r_max,
+        "scale_shift_scale": model.scale_shift.scale,
+        "scale_shift_shift": model.scale_shift.shift,
     }
     safetensors.torch.save_file(tensors, args.out_path)
 
