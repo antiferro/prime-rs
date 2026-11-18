@@ -8,7 +8,7 @@ use tenferro_runtime::{Tensor, TensorSessionOpsExt};
 
 use crate::xyz::read_xyz_file;
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn _main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
 
     let molecule = {
@@ -194,6 +194,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let edge_features = radial.mul(&fcut, &mut engine)?; // [num_basis, num_edges]
     println!("edge_features");
     edge_features.print()?;
+
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().collect();
+
+    let in_path = &args[1];
+    let args: Vec<String> = std::env::args().collect();
+    let tensors = safetenferro::load_safetensors_permuted(in_path)?;
+    tensors["atomic_numbers"].print()?;
 
     Ok(())
 }
