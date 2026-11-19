@@ -214,15 +214,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let model = safetenferro::load_safetensors_permuted(model_path)?;
 
-    let names = [
-        "atomic_numbers",
-        "r_max",
-        "scale_shift_scale",
-        "scale_shift_shift",
-    ];
-    for name in names {
+    for (name, tensor) in model {
         println!("{name}");
-        model[name].print()?;
+        tensor.print()?;
     }
 
     // `data.AtomicData.from_config` from the official Python implementation mace
@@ -260,8 +254,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     // atomic_inter_scale?
     // atomic_inter_shift?
     // ScaleShiftBlock.
-    // -> I can access them by model.scale_shift.{scale,shift}
+    // -> I can access them by model.scaLe_shift.{scale,shift}ga
     // Are they hyperparameters or learned parameters?
+
+    // ScalShiftMACE also takes kwargs for the `MACE` class...
+    // And it has 15 required arguments for __init__...
+    // And to retrieve these arguments from .model pickle
+    // I have to search the source code deep...
+    // For example I'm searcing for num_bessel
+    // and I have model.radial_embedding.bessel_fn.num_basis
+    // but I still have to go deeper...
+    // (num_basis is probably stored in torch.linspace in BesselBasis.bessel_weights
+    // or alternatively I can obtain the shape of the bessel.weights to indirectly obtain
+    // num_bessel...
+    //
+    // Can I retrieve ALL the torch tensors from a torch module?
+    // -> Thankfully, there IS! -> named_buffers and named_parameters!
 
     Ok(())
 }
+
+// Whoa, tenferro got a logo! cool
+// And tenferro is now v0.12!
+// (I'll bump tenferro later by the way)

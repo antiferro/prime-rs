@@ -2,6 +2,7 @@
 
 from argparse import ArgumentParser
 from pathlib import Path
+from pprint import pprint
 
 import mace.modules
 
@@ -44,12 +45,19 @@ def _main() -> None:
     model = torch.load(args.in_path, map_location="cpu", weights_only=False)
 
     # TODO: Should I load scalars like r_max as tenferro or f64?
+    '''
     tensors = {
         "atomic_numbers": model.atomic_numbers,
         "r_max": model.r_max,
         "scale_shift_scale": model.scale_shift.scale,
         "scale_shift_shift": model.scale_shift.shift,
     }
+    safetensors.torch.save_file(model, args.out_path)
+    '''
+
+    tensors = dict(model.named_parameters()) | dict(model.named_buffers())
+
+    pprint(tensors)
     safetensors.torch.save_file(tensors, args.out_path)
 
 
