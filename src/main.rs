@@ -1,8 +1,9 @@
 mod xyz;
 
-use std::error::Error;
+use std::collections::HashMap;
 
 use antiferro_pretty::Pretty;
+use std::error::Error;
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{Tensor, TensorSessionOpsExt};
 
@@ -207,73 +208,138 @@ fn main() -> Result<(), Box<dyn Error>> {
     // .xyz may contains multiple molecules.
     // The original mace code seems to calculate them in parallel.
     // For now, my engine only calculates the first molecule
-    let atoms = {
+    let molecule = {
         let molecules = read_xyz_file(&args[1]);
         molecules[0].clone()
     };
 
     let model = safetenferro::load_safetensors_permuted(model_path)?;
 
-    for (name, tensor) in model {
-        println!("{name}");
-        tensor.print()?;
+    for (name, tensor) in &model {
+        println!("\x1b[1m{name}\x1b[22m");
     }
 
     // `data.AtomicData.from_config` from the official Python implementation mace
     // It returns an instance of AtomicData with a lot of fields (35)!
-    // And I'm not sure, for usual inference workflow, whether
-    // all of them are needed.
-    // so, I'll implement each field
+    // I'll implement each field
     // as I found the field
     // is actually needed for the computation.
 
-    // `get_model_output` (from mace/cli/eval_configs.py from the official python mace)
-    // This line does all the inference work!
-    // Where is this function from? -> in the same file.
+    // To explore a pickled MACE code by putting print-breakpoints
+    // Add this on `get_model_output` on `mace/cli/eval_configs.py`.
     //
-    // `model(batch, **forward_args)` (from get_model_output, from python mace)
-    // The architecture is already inside the pickle model perhaps?
-    // The `print` of the `model` shows `ScaleShiftMACE` so
-    // do I have to learn from it?
-    // It's on mace/modules/models.py
-    // ok it becomes clearer gradually!
+    // ```
+    // from mace.modules.models import ScaleShiftMACE
+    // print(f"\x1b[31m{isinstance(model, ScaleShiftMACE)}\x1b[39m")
     //
-    // The problem is, although the same code is available
-    // on mace/modules/model.py (maybe for training)
-    // but if the architecture code is inside the model,
-    // how do I practice my usual
-    // "read and understant code written by other people" workflow
-    // (that is, put `print` for each statements)?
-    // Maybe don't use the `model` call and
-    // instead extract model parameter tensors
-    // from .model
-    // and then put these tensors into the models.py?
-    // I hope it works...
+    // from copy import deepcopy
+    // copied_model = deepcopy(model)
+    // print(f"\x1b[31m{isinstance(copied_model, ScaleShiftMACE)}\x1b[39m")
     //
-    // ScaleShiftMACE has two parameters for the constructor.
-    // atomic_inter_scale?
-    // atomic_inter_shift?
-    // ScaleShiftBlock.
-    // -> I can access them by model.scaLe_shift.{scale,shift}ga
-    // Are they hyperparameters or learned parameters?
+    // from functools import partial
+    // copied_model.forward = partial(ScaleShiftMACE.forward, copied_model)
+    // print(f"\x1b[31m{isinstance(copied_model, ScaleShiftMACE)}\x1b[39m")
+    //
+    // original_result = model(batch, **forward_args)
+    // print(f"\x1b[32m{original_result}\x1b[39m")
+    //
+    // copied_result = copied_model(batch, **forward_args)
+    // print(f"\x1b[33m{copied_result}\x1b[39m")
+    // return original_result
+    // ```
 
-    // ScalShiftMACE also takes kwargs for the `MACE` class...
-    // And it has 15 required arguments for __init__...
-    // And to retrieve these arguments from .model pickle
-    // I have to search the source code deep...
-    // For example I'm searcing for num_bessel
-    // and I have model.radial_embedding.bessel_fn.num_basis
-    // but I still have to go deeper...
-    // (num_basis is probably stored in torch.linspace in BesselBasis.bessel_weights
-    // or alternatively I can obtain the shape of the bessel.weights to indirectly obtain
-    // num_bessel...
-    //
-    // Can I retrieve ALL the torch tensors from a torch module?
-    // -> Thankfully, there IS! -> named_buffers and named_parameters!
+    // In the reference implementation (original PyTorch version),
+    // `prepare_graph` returns tensors named the follows.
+    // I guess not all of them are needed for every configuration.
+    // I'll implement them when I found that they are needed.
+    // - atomic_numbers
+    // - batch
+    // - cell
+    // - charges
+    // - charges_weight
+    // - density_coefficients
+    // - dipole
+    // - dipole_weight
+    // - edge_index
+    // - elec_temp
+    // - energy
+    // - energy_weight
+    // - external_field
+    // - fermi_level
+    // - forces
+    // - forces_weight
+    // - head
+    // - magforces
+    // - magforces_weight
+    // - magmom
+    // - node_attrs
+    // - pbc
+    // - polarizability
+    // - polarizability_weight
+    // - positions
+    // - ptr
+    // - rcell
+    // - shifts
+    // - stress
+    // - stress_weight
+    // - total_charge
+    // - total_spin
+    // - unit_shifts
+    // - virials
+    // - virials_weight
+    // - volume
+    // - weight
+
+    // I'll port `node_e0`.
+    // Needed tensors: `data["node_attrs"]`, `ctx.num_atoms_arange`, and `ctx.node_heads`.
+
+    let num_config_atoms = molecule.atoms.len();
+
+    let config_atomic_numbers = {
+        // TODO: Froze the map.
+        // TODO: Expand the table.
+        let element_to_atomic_number = HashMap::<String, i64>::from([
+            (String::from("H"), 1),
+            (String::from("C"), 6),
+            (String::from("N"), 7),
+            (String::from("O"), 8),
+        ]);
+
+        let mut colmaj = Vec::new();
+        for atom in &molecule.atoms {
+            let atomic_number = element_to_atomic_number[&atom.element];
+            colmaj.push(atomic_number);
+        }
+
+        Tensor::from_vec_col_major(vec![num_config_atoms], colmaj)?
+    }; // [num_config_atoms]
+    config_atomic_numbers.print()?;
+
+    // The atomic numbers the model supports.
+    // If it only supports H, C, N, and O, then it'd be: [1, 6, 7, 8].
+    let atomic_numbers = &model["atomic_numbers"]; // ~ z_table // [num_model_atoms]
+
+    let num_model_atoms = atomic_numbers.shape()[0];
+
+    let node_attrs = {
+        // TODO: Consider using tenferro `scatter`.
+
+        let mut colmaj = Vec::new();
+        for config_atomic_number in config_atomic_numbers.as_slice::<i64>()? {
+            for atomic_number in atomic_numbers.as_slice::<i64>()? {
+                let onehot_value = if config_atomic_number == atomic_number {
+                    1.0
+                } else {
+                    0.0
+                };
+                colmaj.push(onehot_value);
+            }
+        }
+
+        Tensor::from_vec_col_major(vec![num_model_atoms, num_config_atoms], colmaj)?
+    }; // [num_model_atoms, num_config_atoms]
+
+    node_attrs.print()?;
 
     Ok(())
 }
-
-// Whoa, tenferro got a logo! cool
-// And tenferro is now v0.12!
-// (I'll bump tenferro later by the way)
