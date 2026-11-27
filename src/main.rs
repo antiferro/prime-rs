@@ -391,5 +391,33 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut e0_accumulated = e0.duplicate();
 
+    // ---- Port `node_feats = self.node_embeddig(data["node_attrs"])` ----
+
+    // `self.node_embedding` is assigned `LinearNodeEmbeddingBlock` in `MACE.__init__`.
+    // `LinearNodeEmbeddingBlock` is defined in `mace/modules/blocks.py`.
+    // `LinearNodeEmbeddingBlock` has an attribute `self.linear`, which is assigned `mace.modules.wrapper_ops.Linear`.
+    // `mace.modules.wrapper_ops.Linear` has a branch whether cuET (maybe Cuda optimized for O(3)) is available or not. I'll go NOT.
+    // Then there is `o3.Linear` inside `mace.modules.wrappper_ops.Linear`.
+    // `o3.Linear` is defined in the Python package `e3nn`.
+    // `cd ~/Desktop; git clone https://github.com/e3nn/e3nn`
+    // `o3.Linear` is defined in `e3nn/e3nn/o3/_linear.py`.
+    // `o3.Linear.forward` has `self._compiled_main`.
+    // There is `self._codegen_register({"_compiled_main": graphmod})` inside `o3.Linear.__init__`.
+    // TODO...
+
+    // mace-mp-0a-small.model has the following tensors i found related to `node_embedding`.
+    // - node_embedding.linear.output_mask
+    // - node_embedding.linear.bias
+    // - node_embedding.linear.weight
+
+    model["node_embedding.linear.output_mask"].print()?; // F64 [128] with all values being 1.0
+    println!(
+        "{:?}",
+        model["node_embedding.linear.output_mask"].as_slice::<f64>()
+    );
+
+    model["node_embedding.linear.bias"].print()?; // F64 [0]
+    model["node_embedding.linear.weight"].print()?; // F64 [11392] // Note, 11392 = 128 * 89 = 128 * num_model_atoms
+
     Ok(())
 }
