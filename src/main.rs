@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use antiferro_pretty::Pretty;
 use std::error::Error;
 use tenferro_cpu::CpuEngine;
+use tenferro_einsum::TensorEinsumExt;
 use tenferro_runtime::{Tensor, TensorSessionOpsExt};
 
 use crate::xyz::read_xyz_file;
@@ -247,6 +248,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // print(f"\x1b[33m{copied_result}\x1b[39m")
     // return original_result
     // ```
+    //
+    // UPDATE 2026-11-27:
+    // It turns out I don't need the snippet above.
+    // Instead, just edit `ScaleShiftMACE` source in mace/modules/models.py.
+    // When the .model is unpickled, the edit on `ScaleShiftMACE` is catched as I wanted.
 
     // In the reference implementation (original PyTorch version),
     // `prepare_graph` returns tensors named the follows.
@@ -290,6 +296,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     // - volume
     // - weight
 
+    let mut engine = CpuEngine::serial();
+
     // I'll port `node_e0`.
     // Needed tensors: `data["node_attrs"]`, `ctx.num_atoms_arange`, and `ctx.node_heads`.
 
@@ -313,6 +321,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         Tensor::from_vec_col_major(vec![num_config_atoms], colmaj)?
     }; // [num_config_atoms]
+    println!("config_atomic_numbers");
     config_atomic_numbers.print()?;
 
     // The atomic numbers the model supports.
@@ -338,8 +347,36 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         Tensor::from_vec_col_major(vec![num_model_atoms, num_config_atoms], colmaj)?
     }; // [num_model_atoms, num_config_atoms]
-
+    println!("node_attrs");
     node_attrs.print()?;
+
+    // ==== 2026-11-27 ====
+
+    let num_atoms_arange = Tensor::from_vec_col_major(
+        vec![num_config_atoms],
+        (0..num_config_atoms).map(|a| a as i64).collect(),
+    )?;
+    println!("num_atoms_arange");
+    num_atoms_arange.print()?;
+
+    // ---- Port `node_e0` ----
+
+    // `ScaleShiftMACE` is decended from `MACE`.
+    // `self.atomic_energies_fn` is assigned a value `AtomicEnergiesBlock(atomic_energies)` in `MACE.__init__`.
+    // `atomic_energies` is inside the .model. It's named `atomic_energies_fn.atomic_energies`.
+    // `AtomicEnergiesBlock` is defined in `mace/modules/blocks.py`.
+    // The configuration I'm testing now (CH3OCOOCH3) gives a zero-vector with shape [num_config_atoms] for `node_heads`,
+    // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
+    // (actually a colvec becomes a rowvec in PyTorch).
+
+    // model["atomic_energies_fn.atomic_energies"] [num_model_atoms]
+    let node_e0 = [&model["atomic_energies_fn.atomic_energies"], &node_attrs]
+        .einsum("m,mc->c", &mut engine)?;
+    println!("node_e0");
+    node_e0.print()?;
+
+    // TODO: Consider using tenferro's `scatter` etc.
+    // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.
 
     Ok(())
 }
