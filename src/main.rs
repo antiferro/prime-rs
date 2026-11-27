@@ -371,12 +371,25 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // model["atomic_energies_fn.atomic_energies"] [num_model_atoms]
     let node_e0 = [&model["atomic_energies_fn.atomic_energies"], &node_attrs]
-        .einsum("m,mc->c", &mut engine)?;
+        .einsum("m,mc->c", &mut engine)?; // [num_config_atoms]
     println!("node_e0");
     node_e0.print()?;
 
     // TODO: Consider using tenferro's `scatter` etc.
     // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.
+
+    // ---- Port `e0` ----
+
+    // `scatter_sum` is defined in `mace/tools/scatter`.
+
+    let e0 = [&node_e0].einsum("c->", &mut engine)?;
+    println!("e0");
+    e0.print()?;
+
+    // TODO: At least for the config I'm testing (CH3OCOOCH3), e0 is just a sum of
+    // node_e0. I'm not sure at this point it holds for any cases.
+
+    let mut e0_accumulated = e0.duplicate();
 
     Ok(())
 }
