@@ -403,7 +403,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     // `o3.Linear` is defined in `e3nn/e3nn/o3/_linear.py`.
     // `o3.Linear.forward` has `self._compiled_main`.
     // There is `self._codegen_register({"_compiled_main": graphmod})` inside `o3.Linear.__init__`.
-    // TODO...
+    // `graphmod` is the first item of the result tuple of _codegen_linear.
+    // `_codegen_linear` is defined in e3nn/e3nn/o3/_linear.py.
+
+    // Then I have to learn from the e3nn source code.
+    // I want to put breakpoints and prints in e3nn source code.
+    // However, e3nn is outside the mace project.
+    // So follow this:
+    //
+    // 1. Download a copy of e3nn version 0.4.4. Goto the e3nn repo, select v0.4.4 tag, download, and extract (unzip) it.
+    // 2. Change a line in mace's setup.cfg: `e3nn==0.4.4` to `e3nn @ file:://path/to/e3nn-0.4.4`.
+    // 3. Inside mace's root dir, run `uv pip install -e ".[dev]" (see https://github.com/ACEsuit/mace#development)
+    // 4. Change something on my local copy of e3nn-0.4.4.
+    //    then run `uv pip install --force-reinstall "e3nn @ file://path/to/e3nn-0.4.4 && uv run mace_eval_configs ...`.
+    //    What I changed in the local copy applies!
+    // 5. Repeat until I understand and port into my rust code what e3nn does.
+
+    // The tensor calculation of `Linear` seems to be "compiled" (graphed) by _codegen_linear.
+    // Which makes my print-breakpoints method ineffective...
 
     // mace-mp-0a-small.model has the following tensors i found related to `node_embedding`.
     // - node_embedding.linear.output_mask
@@ -418,6 +435,57 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     model["node_embedding.linear.bias"].print()?; // F64 [0]
     model["node_embedding.linear.weight"].print()?; // F64 [11392] // Note, 11392 = 128 * 89 = 128 * num_model_atoms
+
+    // ==== 2026-11-28 ====
+
+    // `e3nn.o3.Linear` has ten constructor arguments.
+    //
+    // - irreps_in:          `e3.Irreps([(num_elements, (0, 1)])                         (in mace/modules/models.py)
+    // - irreps_out:         `e3.Irreps([(hidden_irreps.count(o3.Irrep(0, 1)), (0, 1))]) (in mace/modules/models.py)
+    // - f_in:               Not set. Fall back to default `None`.
+    // - f_out:              Not set. Fall back to default `None`.
+    // - internal_weights:   True                                                        (in mace/modules/wrapper_ops.py)
+    // - shared_weights:     True                                                        (in mace/modules/wrapper_ops.py)
+    // - instructions:       Not set. Fall back to default `None`.
+    // - biases:             Not set. Fall back to default `False`. (That may explain why bias is blank)
+    // - path_normalization: Not set. Fall back to default `"element"`.
+    // - _optimize_einsums:  Not set. Fall back to default `None`.
+
+    // My current understanding is (perhaps wrong) that e3nn.o3.Linear is
+    // an E(3) equivalent version of the linear block (x -> Wx+b etc.).
+
+    // [I'm writing about e3nn/e3nn/o3/_linear.py...]
+    // graph_mod (= self._compiled_main) is named graphmod_out inside _codegen_linear and is instance of `torch.fx.GraphModule`.
+    // According to the result of `dir(self._compiled_main)`, `GraphModule` have `code`
+    // and according to Pytorch Doc (https://docs.pytorch.org/docs/main/fx.html#torch.fx.GraphModule.code) it's
+    // a Python script in str form!
+    // `print(self._compiled_main.code)` and I now see a python script!
+    //
+    // Then I copy the printed python script into the code before `self._compiled_main(features, weight, bias)`.
+    //
+    // Problems...
+    // - `print(self._compiled_main.code)` gives `_0 = __torch__.torch.functional.___torch_mangle_0.tensordot`. What is this?
+    // - It gives `torch.size` but I don't find `torch.size` in the official pytorch doc (v2.15.0)... What is this??? THere is `torch.Size` though.
+    // - It gives `torch.slice` so I searched the official PyTorch doc (v2.15) then there is no `torch.slice`
+    //   but `torch.slice_{copy,inverse,scatter}` are there; I clicked on `torch.slice_copy` and it says "Performs the same operation as torch.slice() [...]".
+    //   Isn't there `torch.slice`!?
+    // - It gives `torch.add` with the second arguments of it being a Python `list`. And Python complains it for `TypeError`.
+    // Is self._compiled_main.code really a valid Python code?? Perhaps it's just a pseudocode? Perhaps it generates code for an older version of PyTorch?
+    //
+    // https://docs.pytorch.org/docs/2.15/fx.html#debugging-the-generated-code
+    //
+    // Succeded to get the same tensor as `_compiled_main` with the generated code (`_compiled_main.code`)!
+    // Replace as follows...
+    // - `__torch__.torch.functional.___torch_mangle_0.tensordot` -> `torch.tensordot`
+    // - `torch.size(x)` -> `x.size()`
+    // - `torch.slice(getattr_1, 0, -1)`, for example -> `getattr_1[0]`
+    // - `torch.add(getitem, [128])`, for example -> `[getitem, 128]` (Use Python's list! Calling it `add` confused me VERY much! It was no tensor addition at all; It's more like tensor cat!)
+    //
+    // Now I know how to calculate it but I still don't understand why these operations
+    // are for E(3) equivalent version of x -> Wx+b.
+    // I need to study the theory ...
+    //
+    // It takes time to reach here but it's really rewarding to do these all by hand. I love coding.
 
     Ok(())
 }
