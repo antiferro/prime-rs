@@ -1,6 +1,7 @@
 mod xyz;
 
 use std::collections::HashMap;
+use std::io::Write;
 
 use antiferro_pretty::Pretty;
 use std::error::Error;
@@ -216,9 +217,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let model = safetenferro::load_safetensors_permuted(model_path)?;
 
+    print!("\x1b[91m");
     for (name, tensor) in &model {
-        println!("\x1b[1m{name}\x1b[22m");
+        println!("{name}");
+        tensor.print()?;
     }
+    print!("\x1b[39m");
+    std::io::stdout().flush()?;
 
     // `data.AtomicData.from_config` from the official Python implementation mace
     // It returns an instance of AtomicData with a lot of fields (35)!
@@ -427,6 +432,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // - node_embedding.linear.bias
     // - node_embedding.linear.weight
 
+    /*
     model["node_embedding.linear.output_mask"].print()?; // F64 [128] with all values being 1.0
     println!(
         "{:?}",
@@ -435,6 +441,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     model["node_embedding.linear.bias"].print()?; // F64 [0]
     model["node_embedding.linear.weight"].print()?; // F64 [11392] // Note, 11392 = 128 * 89 = 128 * num_model_atoms
+    */
 
     // ==== 2026-11-28 ====
 
@@ -486,6 +493,33 @@ fn main() -> Result<(), Box<dyn Error>> {
     // I need to study the theory ...
     //
     // It takes time to reach here but it's really rewarding to do these all by hand. I love coding.
+
+    // ==== 2026-11-29 ====
+
+    // Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
+    // Thank you to the authors of those files for creating them and publishing them as open source.
+    // - mace/cli/eval_configs.py (entrypoint)
+    // - mace/models/models.py (ScaleShiftMACE)
+    // - e3nn/e3nn/o3/_linear.py (o3.Linear)
+
+    let node_feats = {
+        let weight = &model["node_embedding.linear.weight"]; // [num_nodes*num_model_atoms]
+        let num_nodes = weight.shape()[0] / num_model_atoms;
+        let weight = weight.reshape(&[num_nodes, num_model_atoms], &mut engine)?; // [num_nodes, num_model_atoms]
+
+        // This magic number, 0.105999788000636, is obtained by putting `self._compiled_main.code` in e3nn's source code
+        // with mace-mp-0a-small.model as the model.
+        // I couldn't find a scalar Tensor with this value inside .safetensors.
+        // I'm not sure what it is... TODO
+        let a = node_attrs.scale_real(0.105999788000636, &mut engine)?; // [num_model_atoms, num_config_atoms]
+
+        let a = [&a, &weight].einsum("mc,nm->nc", &mut engine)?; // [num_nodes, num_config_atoms]
+
+        // The calculation was simple than I expected
+        a
+    };
+    println!("node_feats");
+    node_feats.print()?;
 
     Ok(())
 }
