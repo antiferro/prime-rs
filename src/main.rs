@@ -596,6 +596,69 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("vectors");
     vectors.print()?;
 
+    let unit_vectors = vectors.div(&lengths, &mut engine)?; // [3, num_edges]
+    println!("unit_vectors");
+    unit_vectors.print()?;
+
+    // The reference implemantation (pytorch mace) with mace-mp-0a-small.model
+    // returns edge_attrs (Ylm) up to Y3m (16 values; num_y := 16)
+    // however I don't know where the "3" is specified
+    // and I couldn't find any scalar tensor with value "3"
+    // inside the converted .safetensors file. TODO
+    let num_y = 16;
+
+    let edge_attrs = {
+        let mut colmaj = Vec::new();
+        for node_index in 0..num_edges {
+            let ex = unit_vectors.get::<f64>(&[0, node_index])?;
+            let ey = unit_vectors.get::<f64>(&[1, node_index])?;
+            let ez = unit_vectors.get::<f64>(&[2, node_index])?;
+
+            // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
+            // for the formulae of Ylm.
+
+            let y00 = 1.0f64;
+
+            let y10 = (3.0f64).sqrt() * ex;
+            let y11 = (3.0f64).sqrt() * ey;
+            let y12 = (3.0f64).sqrt() * ez;
+
+            let y20 = (15.0f64).sqrt() * ez * ex;
+            let y21 = (15.0f64).sqrt() * ex * ey;
+            let y22 = (5.0f64).sqrt() * (ey * ey - ez * ez / 2.0 - ex * ex / 2.0);
+            let y23 = (15.0f64).sqrt() * ey * ez;
+            let y24 = (15.0f64).sqrt() * (ez * ez / 2.0 - ex * ex / 2.0);
+
+            let y30 = (42.0f64).sqrt() / 6.0 * (y20 * ez + y24 * ex);
+            let y31 = (7.0f64).sqrt() * y20 * ey;
+            let y32 = (168.0f64).sqrt() / 8.0 * (4.0 * ey * ey - ex * ex - ez * ez) * ex;
+            let y33 = (7.0f64).sqrt() / 2.0 * ey * (2.0 * ey * ey - 3.0 * ex * ex - 3.0 * ez * ez);
+            let y34 = (168.0f64).sqrt() / 8.0 * ez * (4.0 * ey * ey - ex * ex - ez * ez);
+            let y35 = (7.0f64).sqrt() * y24 * ey;
+            let y36 = (42.0f64).sqrt() / 6.0 * (y24 * ez - y20 * ex);
+
+            colmaj.push(y00);
+            colmaj.push(y10);
+            colmaj.push(y11);
+            colmaj.push(y12);
+            colmaj.push(y20);
+            colmaj.push(y21);
+            colmaj.push(y22);
+            colmaj.push(y23);
+            colmaj.push(y24);
+            colmaj.push(y30);
+            colmaj.push(y31);
+            colmaj.push(y32);
+            colmaj.push(y33);
+            colmaj.push(y34);
+            colmaj.push(y35);
+            colmaj.push(y36);
+        }
+        Tensor::from_vec_col_major(vec![num_y, num_edges], colmaj)?
+    }; // [num_y, num_edges]
+    println!("edge_attrs");
+    edge_attrs.print()?;
+
     Ok(())
 }
 
