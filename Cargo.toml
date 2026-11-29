@@ -5,6 +5,6 @@ edition = "2024"
 [dependencies]
 antiferro-pretty = { git = "https://github.com/krswm/antiferro-pretty.git" }
 safetenferro = { git = "https://github.com/krswm/safetenferro.git" }
-tenferro-einsum = "0.11"
-tenferro-cpu = "0.11"
-tenferro-runtime = "0.11"
+tenferro-einsum = "0.12"
+tenferro-cpu = "0.12"
+tenferro-runtime = "0.12"

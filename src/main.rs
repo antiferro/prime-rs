@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use antiferro_pretty::Pretty;
 use std::error::Error;
 use tenferro_cpu::CpuEngine;
-use tenferro_einsum::TensorEinsumExt;
-use tenferro_runtime::{Tensor, TensorSessionOpsExt};
+use tenferro_einsum::EinsumOps;
+use tenferro_runtime::{CoreOps, Tensor};
 
 use crate::xyz::read_xyz_file;
 
