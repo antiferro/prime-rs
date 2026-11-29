@@ -306,7 +306,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ==== 2026-11-29 ====
 
-    let node_feats = {
+    let (node_feats, num_nodes) = {
         let weight = &model["node_embedding.linear.weight"]; // [num_nodes*num_model_atoms]
         let num_nodes = weight.shape()[0] / num_model_atoms;
         let weight = weight.reshape(&[num_nodes, num_model_atoms], &mut engine)?; // [num_nodes, num_model_atoms]
@@ -320,7 +320,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let a = [&a, &weight].einsum("mc,nm->nc", &mut engine)?; // [num_nodes, num_config_atoms]
 
         // The calculation was simple than I expected
-        a
+        (a, num_nodes)
     };
     println!("node_feats");
     node_feats.print()?;
@@ -523,13 +523,54 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("edge_features");
     edge_feats.print()?;
 
+    // ---- Port 'Interaction' and 'Product' ----
+
+    let num_interactions = *model["num_interactions"].get::<i64>(&[])? as usize;
+    for i in 0..num_interactions {
+        println!("\x1b[92minteraction {i}\x1b[39m");
+        calculate_interaction(i, &model, &node_feats, &mut engine, num_nodes)?;
+    }
+
+    Ok(())
+}
+
+fn calculate_interaction(
+    i: usize,
+    model: &HashMap<String, Tensor>,
+    node_feats: &Tensor,
+    engine: &mut CpuEngine,
+    num_nodes: usize,
+) -> Result<(), Box<dyn Error>> {
+    // In the reference implementation (pytorch mace),
+    // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
+    // which is defined in mace/modules/blocks.py.
+
+    // o3.Linear again
+    // update node_feats
+    let node_feats = {
+        let weight = &model[&format!("interactions.{i}.linear_up.weight")]; // [num_fnodes*num_nodes]
+        let num_fnodes = weight.shape()[0] / num_nodes; // TODO probably num_fnodes == num_nodes
+        let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
+
+        // Another magic number
+        let a = node_feats.scale_real(0.088388347648318447, engine)?; // [num_nodes, num_config_atoms]
+
+        let a = [&a, &weight].einsum("nc,fn->fc", engine)?; // [num_fnodes, num_config_atoms]
+
+        // The calculation was simple than I expected
+        a
+    };
+    println!("node_feats");
+    node_feats.print()?;
+
     Ok(())
 }
 
 // Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
 // Thank you to the authors of those files for creating them and publishing them as open source.
 // - mace/cli/eval_configs.py (entrypoint)
-// - mace/models/models.py (ScaleShiftMACE)
+// - mace/modules/models.py (ScaleShiftMACE)
 // - mace/data/atomic_data (data & AtomicData)
-// - mace/models/utils.py (ctx & prepare_graph)
+// - mace/modules/utils.py (ctx & prepare_graph)
+// - mace/modules/blockse.py (self.interactions & RealAgnosticResidualInteractionBlock)
 // - e3nn/e3nn/o3/_linear.py (o3.Linear)
