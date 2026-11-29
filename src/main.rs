@@ -11,196 +11,6 @@ use tenferro_runtime::{CoreOps, Tensor};
 
 use crate::xyz::{Atom, read_xyz_file};
 
-fn _main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().collect();
-
-    let molecule = {
-        let molecules = read_xyz_file(&args[1]);
-        molecules[0].clone()
-    };
-
-    let positions = {
-        let mut colmaj = Vec::new();
-        for atom in &molecule.atoms {
-            colmaj.push(atom.x);
-            colmaj.push(atom.y);
-            colmaj.push(atom.z);
-        }
-        Tensor::from_vec_col_major(vec![3, molecule.atoms.len()], colmaj)?
-    }; // [3, num_atoms]
-    println!("positions");
-    positions.print()?;
-
-    let node_attrs = {
-        let mut colmaj = Vec::new();
-        let elements = ["H", "C", "O"];
-        for atom in &molecule.atoms {
-            for element in &elements {
-                colmaj.push(if atom.element == *element { 1.0 } else { 0.0 });
-            }
-        }
-        Tensor::from_vec_col_major(vec![elements.len(), molecule.atoms.len()], colmaj)?
-    }; // [num_elements, num_atoms]
-    println!("node_attrs");
-    node_attrs.print()?;
-
-    let cutoff = 3.0; // ångstroms
-
-    let (num_edges, edge_index, lengths, vectors) = {
-        let mut indices1 = Vec::new();
-        let mut indices2 = Vec::new();
-        let mut lengths_colmaj = Vec::new();
-        let mut vectors_colmaj = Vec::new();
-        let mut num_edges = 0;
-
-        for (index1, atom1) in molecule.atoms.iter().enumerate() {
-            for (index2, atom2) in molecule.atoms.iter().enumerate() {
-                if index1 == index2 {
-                    continue;
-                };
-
-                let delta_x = atom2.x - atom1.x;
-                let delta_y = atom2.y - atom1.y;
-                let delta_z = atom2.z - atom1.z;
-
-                let length = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
-
-                if length > cutoff {
-                    continue;
-                }
-
-                indices1.push(index1 as i32);
-                indices2.push(index2 as i32);
-                lengths_colmaj.push(length);
-                vectors_colmaj.push(delta_x);
-                vectors_colmaj.push(delta_y);
-                vectors_colmaj.push(delta_z);
-                num_edges += 1;
-            }
-        }
-
-        let mut edge_index_colmaj = Vec::new();
-        edge_index_colmaj.append(&mut indices1);
-        edge_index_colmaj.append(&mut indices2);
-
-        (
-            num_edges,
-            Tensor::from_vec_col_major(vec![num_edges, 2], edge_index_colmaj)?,
-            Tensor::from_vec_col_major(vec![1, num_edges], lengths_colmaj)?,
-            Tensor::from_vec_col_major(vec![3, num_edges], vectors_colmaj)?,
-        )
-    };
-
-    // [num_edges, 2]
-    println!("edge_index");
-    edge_index.print()?;
-
-    // [1, num_edges]
-    println!("lengths");
-    lengths.print()?;
-
-    // [3, num_edges]
-    println!("vectors");
-    vectors.print()?;
-
-    let mut engine = CpuEngine::serial();
-
-    let unit_vectors = vectors.div(&lengths, &mut engine)?; // [3, num_edges]
-    println!("unit_vectors");
-    unit_vectors.print()?;
-
-    let edge_attributes = {
-        let mut colmaj = Vec::new();
-        for node_index in 0..num_edges {
-            let ex = unit_vectors.get::<f64>(&[0, node_index])?;
-            let ey = unit_vectors.get::<f64>(&[1, node_index])?;
-            let ez = unit_vectors.get::<f64>(&[2, node_index])?;
-
-            let y00 = 1.0f64;
-            let y10 = (3.0f64).sqrt() * ex;
-            let y11 = (3.0f64).sqrt() * ey;
-            let y12 = (3.0f64).sqrt() * ez;
-            let y20 = (15.0f64).sqrt() * ez * ex;
-            let y21 = (15.0f64).sqrt() * ex * ey;
-            let y22 = (5.0f64).sqrt() * (ey * ey - ez * ez / 2.0 - ex * ex / 2.0);
-            let y23 = (15.0f64).sqrt() * ey * ez;
-            let y24 = (15.0f64).sqrt() * (ez * ez / 2.0 - ex * ex / 2.0);
-
-            colmaj.push(y00);
-            colmaj.push(y10);
-            colmaj.push(y11);
-            colmaj.push(y12);
-            colmaj.push(y20);
-            colmaj.push(y21);
-            colmaj.push(y22);
-            colmaj.push(y23);
-            colmaj.push(y24);
-        }
-        Tensor::from_vec_col_major(vec![9, num_edges], colmaj)?
-    }; // [9, num_edges]
-    println!("edge_attributes");
-    edge_attributes.print()?;
-
-    let radial = {
-        let num_basis = 8;
-
-        let a = Tensor::from_vec_col_major(
-            vec![num_basis, 1],
-            (1..(num_basis as i32 + 1)).map(f64::from).collect(),
-        )?
-        .scale_real(std::f64::consts::PI / cutoff, &mut engine)?; // [num_basis, 1]
-
-        let a = a.mul(&lengths, &mut engine)?; // [num_basis, num_edges]
-
-        a.sin(&mut engine)?
-            .div(&lengths, &mut engine)?
-            .scale_real((2.0 / cutoff).sqrt(), &mut engine)?
-    }; // [num_basis, num_edges]
-    println!("radial");
-    radial.print()?;
-
-    let fcut = {
-        // TODO: In mace-torch, there is `x < r_max`.
-
-        let p = 6;
-        let a = lengths.scale_real(1.0 / cutoff, &mut engine)?; // r / r_max
-
-        Tensor::from_vec_col_major(vec![], vec![1.0])?
-            .sub(
-                &a.pow(
-                    &Tensor::from_vec_col_major(vec![], vec![p as f64])?,
-                    &mut engine,
-                )?
-                .scale_real(((p + 1) * (p + 2) / 2) as f64, &mut engine)?,
-                &mut engine,
-            )?
-            .add(
-                &a.pow(
-                    &Tensor::from_vec_col_major(vec![], vec![(p + 1) as f64])?,
-                    &mut engine,
-                )?
-                .scale_real((p * (p + 2)) as f64, &mut engine)?,
-                &mut engine,
-            )?
-            .sub(
-                &a.pow(
-                    &Tensor::from_vec_col_major(vec![], vec![(p + 2) as f64])?,
-                    &mut engine,
-                )?
-                .scale_real((p * (p + 1) / 2) as f64, &mut engine)?,
-                &mut engine,
-            )?
-    }; // [1, num_edges]
-    println!("fcut");
-    fcut.print()?;
-
-    let edge_features = radial.mul(&fcut, &mut engine)?; // [num_basis, num_edges]
-    println!("edge_features");
-    edge_features.print()?;
-
-    Ok(())
-}
-
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
 
@@ -658,6 +468,60 @@ fn main() -> Result<(), Box<dyn Error>> {
     }; // [num_y, num_edges]
     println!("edge_attrs");
     edge_attrs.print()?;
+
+    // ---- port edge_feats ----
+
+    let edge_feats = {
+        let radial = {
+            let num_basis = 10;
+
+            let a = Tensor::from_vec_col_major(
+                vec![num_basis, 1],
+                (1..(num_basis as i32 + 1)).map(f64::from).collect(),
+            )?
+            .scale_real(std::f64::consts::PI / cutoff, &mut engine)?; // [num_basis, 1]
+
+            let a = a.mul(&lengths, &mut engine)?; // [num_basis, num_edges]
+
+            a.sin(&mut engine)?
+                .div(&lengths, &mut engine)?
+                .scale_real((2.0 / cutoff).sqrt(), &mut engine)?
+        }; // [num_basis, num_edges]
+
+        let fcut = {
+            // TODO: In mace-torch, there is `x < r_max`.
+
+            let p = *model["radial_embedding.cutoff_fn.p"].get::<f64>(&[])?;
+            let a = lengths.scale_real(1.0 / cutoff, &mut engine)?; // r / r_max
+
+            Tensor::from_vec_col_major(vec![], vec![1.0])?
+                .sub(
+                    &a.pow(&Tensor::from_vec_col_major(vec![], vec![p])?, &mut engine)?
+                        .scale_real((p + 1.0) * (p + 2.0) / 2.0, &mut engine)?,
+                    &mut engine,
+                )?
+                .add(
+                    &a.pow(
+                        &Tensor::from_vec_col_major(vec![], vec![p + 1.0])?,
+                        &mut engine,
+                    )?
+                    .scale_real(p * (p + 2.0), &mut engine)?,
+                    &mut engine,
+                )?
+                .sub(
+                    &a.pow(
+                        &Tensor::from_vec_col_major(vec![], vec![p + 2.0])?,
+                        &mut engine,
+                    )?
+                    .scale_real(p * (p + 1.0) / 2.0, &mut engine)?,
+                    &mut engine,
+                )?
+        }; // [1, num_edges]
+
+        radial.mul(&fcut, &mut engine)?
+    }; // [num_basis, num_edges]
+    println!("edge_features");
+    edge_feats.print()?;
 
     Ok(())
 }
