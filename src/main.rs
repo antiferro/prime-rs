@@ -9,7 +9,7 @@ use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
 use tenferro_runtime::{CoreOps, Tensor};
 
-use crate::xyz::read_xyz_file;
+use crate::xyz::{Atom, read_xyz_file};
 
 fn _main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -496,12 +496,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ==== 2026-11-29 ====
 
-    // Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
-    // Thank you to the authors of those files for creating them and publishing them as open source.
-    // - mace/cli/eval_configs.py (entrypoint)
-    // - mace/models/models.py (ScaleShiftMACE)
-    // - e3nn/e3nn/o3/_linear.py (o3.Linear)
-
     let node_feats = {
         let weight = &model["node_embedding.linear.weight"]; // [num_nodes*num_model_atoms]
         let num_nodes = weight.shape()[0] / num_model_atoms;
@@ -521,5 +515,94 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("node_feats");
     node_feats.print()?;
 
+    // ---- Port edge_attrs ----
+
+    let cutoff = *model["r_max"].get(&[])?;
+
+    // In the reference implementation (PyTorch Mace)
+    // the first item of the edge index is sorted
+    // but the second isn't.
+    // Read mace/data/neighborhood.py.
+    // MACE uses matscipy.neighbours.neighbour_list (UK spelling) to
+    // obtain the neighbouring atoms within the cutoff (r_max).
+    // According to the matscipy doc (http://libatoms.github.io/matscipy/generated/matscipy.neighbours.html#matscipy.neighbours.neighbour_list):
+    // > Indices in i are returned in ascending order 0..len(a), but the order of (i,j) pairs is not guaranteed.
+    // Which is fine since the atom potential is not dependent to the order
+    // how we sort the atoms.
+    // But it's not fine because I'm writing my mace inference engine
+    // in Rust by comparing the intermediate tensors with the
+    // official implementation...
+    // Hopefully the order of j is stable across runs and also stable across each i.
+    //
+    // Solution... Manually sort the atoms in the .xyz file I'm testing (ch3ocooch3)
+    // so that the order of j is ascending.
+    // The result forces and energy should not change.
+
+    // TODO: some xyz files have pbc (periodic boundary condition)
+    let (num_edges, edge_index, lengths, vectors) = {
+        let mut indices1 = Vec::new();
+        let mut indices2 = Vec::new();
+        let mut lengths_colmaj = Vec::new();
+        let mut vectors_colmaj = Vec::new();
+        let mut num_edges = 0;
+
+        for (index1, atom1) in molecule.atoms.iter().enumerate() {
+            for (index2, atom2) in molecule.atoms.iter().enumerate() {
+                if index1 == index2 {
+                    continue;
+                };
+
+                let delta_x = atom2.x - atom1.x;
+                let delta_y = atom2.y - atom1.y;
+                let delta_z = atom2.z - atom1.z;
+
+                let length = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
+
+                if length > cutoff {
+                    continue;
+                }
+
+                indices1.push(index1 as i32);
+                indices2.push(index2 as i32);
+                lengths_colmaj.push(length);
+                vectors_colmaj.push(delta_x);
+                vectors_colmaj.push(delta_y);
+                vectors_colmaj.push(delta_z);
+                num_edges += 1;
+            }
+        }
+
+        let mut edge_index_colmaj = Vec::new();
+        edge_index_colmaj.append(&mut indices1);
+        edge_index_colmaj.append(&mut indices2);
+
+        (
+            num_edges,
+            Tensor::from_vec_col_major(vec![num_edges, 2], edge_index_colmaj)?,
+            Tensor::from_vec_col_major(vec![1, num_edges], lengths_colmaj)?,
+            Tensor::from_vec_col_major(vec![3, num_edges], vectors_colmaj)?,
+        )
+    };
+
+    // [num_edges, 2]
+    println!("edge_index");
+    edge_index.print()?;
+
+    // [1, num_edges]
+    println!("lengths");
+    lengths.print()?;
+
+    // [3, num_edges]
+    println!("vectors");
+    vectors.print()?;
+
     Ok(())
 }
+
+// Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
+// Thank you to the authors of those files for creating them and publishing them as open source.
+// - mace/cli/eval_configs.py (entrypoint)
+// - mace/models/models.py (ScaleShiftMACE)
+// - mace/data/atomic_data (data & AtomicData)
+// - mace/models/utils.py (ctx & prepare_graph)
+// - e3nn/e3nn/o3/_linear.py (o3.Linear)
