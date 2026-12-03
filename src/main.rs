@@ -1,9 +1,12 @@
 mod xyz;
 
 use std::collections::HashMap;
+use std::f64::consts::PI;
 use std::io::Write;
+use std::iter::zip;
 
 use antiferro_pretty::Pretty;
+use specials::sph_legendre_p;
 use std::error::Error;
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
@@ -419,6 +422,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let edge_attrs = {
         let mut colmaj = Vec::new();
+        let mut colmaj_sci = Vec::new();
         for node_index in 0..num_edges {
             let ex = unit_vectors.get::<f64>(&[0, node_index])?;
             let ey = unit_vectors.get::<f64>(&[1, node_index])?;
@@ -426,6 +430,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 
             // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
             // for the formulae of Ylm.
+
+            // [2026-12-03]
+            // TODO: maybe I can use tenferro-sci-rs?
+            // According to tenferro-sci-rs README, it has bessel.
+            //
+            // `sph_legendre_p
+            // Edge_attrs uses Ylm scaled by 2√π.
 
             let y00 = 1.0f64;
 
@@ -463,11 +474,56 @@ fn main() -> Result<(), Box<dyn Error>> {
             colmaj.push(y34);
             colmaj.push(y35);
             colmaj.push(y36);
+
+            let x = *vectors.get::<f64>(&[0, node_index])?;
+            let y = *vectors.get::<f64>(&[1, node_index])?;
+            let z = *vectors.get::<f64>(&[2, node_index])?;
+
+            let theta = z.hypot(x).atan2(y);
+            let phi = x.atan2(y);
+
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(0, 0, theta));
+
+            colmaj_sci.push(
+                -2.0 * PI.sqrt()
+                    * sph_legendre_p(1, 1, theta)
+                    * (1.0f64 * phi).sin()
+                    * 2.0f64.sqrt(),
+            );
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(1, -1, theta) * (1.0f64 * phi).sin());
+            colmaj_sci.push(
+                -2.0 * PI.sqrt()
+                    * sph_legendre_p(1, 1, theta)
+                    * (1.0f64 * phi).cos()
+                    * 2.0f64.sqrt(),
+            );
+            // successful! at least up to Y(m=1,n=1).
+
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(2, -2, theta) * (2.0f64 * phi).sin());
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(2, -1, theta) * (1.0f64 * phi).sin());
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(2, 0, theta));
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(2, 1, theta) * (1.0f64 * phi).cos());
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(2, 2, theta) * (2.0f64 * phi).cos());
+
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(3, -3, theta) * (3.0f64 * phi).sin());
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(3, -2, theta) * (2.0f64 * phi).sin());
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(3, -1, theta) * (1.0f64 * phi).sin());
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(3, 0, theta));
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(3, 1, theta) * (1.0f64 * phi).cos());
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(3, 2, theta) * (2.0f64 * phi).cos());
+            colmaj_sci.push(2.0 * PI.sqrt() * sph_legendre_p(3, 3, theta) * (3.0f64 * phi).cos());
         }
+
+        for (a, b) in zip(&colmaj[0..16], &colmaj_sci[0..16]) {
+            println!("{a:<+12.3e} {b:<+12.3e}")
+        }
+
         Tensor::from_vec_col_major(vec![num_y, num_edges], colmaj)?
     }; // [num_y, num_edges]
     println!("edge_attrs");
     edge_attrs.print()?;
+
+    panic!();
 
     // ---- port edge_feats ----
 
