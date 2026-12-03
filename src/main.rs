@@ -507,7 +507,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let num_interactions = *model["num_interactions"].get::<i64>(&[])? as usize;
     for i in 0..num_interactions {
         println!("\x1b[92minteraction {i}\x1b[39m");
-        calculate_interaction(i, &model, &node_feats, &mut engine, num_nodes)?;
+        calculate_interaction(i, &model, &node_feats, &mut engine, num_nodes, &edge_feats)?;
     }
 
     Ok(())
@@ -519,6 +519,7 @@ fn calculate_interaction(
     node_feats: &Tensor,
     engine: &mut CpuEngine,
     num_nodes: usize,
+    edge_feats: &Tensor,
 ) -> Result<(), Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -542,6 +543,78 @@ fn calculate_interaction(
     println!("node_feats");
     node_feats.print()?;
 
+    // ==== 2026-12-03 ====
+
+    // ---- Port `tp_weights` ----
+
+    print!("\x1b[91m");
+    edge_feats.print()?;
+    model[&format!("interactions.{i}.conv_tp_weights.layer0.weight")].print()?;
+    model[&format!("interactions.{i}.conv_tp_weights.layer1.weight")].print()?;
+    model[&format!("interactions.{i}.conv_tp_weights.layer2.weight")].print()?;
+    model[&format!("interactions.{i}.conv_tp_weights.layer3.weight")].print()?;
+    print!("\x1b[39m");
+    std::io::stdout().flush()?;
+
+    // tp_weights is the result of forwarding `self.conv_tp_weights`, which is an instance of
+    // `e3nn.nn.FullyConnectedNet`.
+    // FullyConnectedNet has four `_Layer`s. The activation function (`act`) is `silu`.
+    // `h2` (`h_out`) is inside the `__init__` call of `_Layer` but it's not used in `forward`
+    // so I don't care it.
+    // `var_in` is always 1, `var_out` is also always 1.
+    // `hs` is probably just numbers, tensor shapes.
+    //
+    // So, unwrapped, FUllyConnectedNet is actually doing:
+    // 1. x = x @ w0
+    // 2. x = silu(x)       (self.act(x))
+    // 3. x = x @ w1
+    // 4. x = silu(x)
+    // 5. x = x @ w2
+    // 6. x = silu(x)
+    // 7. x = x @ w3
+    // (no last activation because of the if conditions)
+
+    let w0 = &model[&format!("interactions.{i}.conv_tp_weights.layer0.weight")];
+    let w1 = &model[&format!("interactions.{i}.conv_tp_weights.layer1.weight")];
+    let w2 = &model[&format!("interactions.{i}.conv_tp_weights.layer2.weight")];
+    let w3 = &model[&format!("interactions.{i}.conv_tp_weights.layer3.weight")];
+
+    let num_0 = w0.shape()[1];
+    let num_1 = w1.shape()[1];
+    let num_2 = w2.shape()[1];
+    let num_3 = w3.shape()[1];
+
+    // Corresponds to the reference implementation's (Python e3nn's)
+    // `/ (self.h_in * self.var_in)**0.5`
+    let w0 = w0.scale_real(1.0f64 / (num_0 as f64).sqrt(), engine)?;
+    let w1 = w1.scale_real(1.0f64 / (num_1 as f64).sqrt(), engine)?;
+    let w2 = w2.scale_real(1.0f64 / (num_2 as f64).sqrt(), engine)?;
+    let w3 = w3.scale_real(1.0f64 / (num_3 as f64).sqrt(), engine)?;
+
+    // edge_feats [num_basis, num_edges]
+    let x = [&edge_feats, &w0].einsum("be,αb->αe", engine)?;
+    x.print()?;
+    // correct up to here currently.
+    let x = x.silu(engine)?;
+    x.print()?;
+    let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
+    x.print()?;
+    let x = x.silu(engine)?;
+    x.print()?;
+    let x = [&x, &w2].einsum("βe,γβ->γe", engine)?;
+    x.print()?;
+    let x = x.silu(engine)?;
+    x.print()?;
+    let tp_weights = [&x, &w3].einsum("γe,δγ->δe", engine)?; // [num_δ, num_e]
+    println!("tp_weights");
+    tp_weights.print()?;
+
+    if true {
+        panic!();
+    }
+
+    // I realize I missed `normalize2mom`!
+
     Ok(())
 }
 
@@ -551,5 +624,7 @@ fn calculate_interaction(
 // - mace/modules/models.py (ScaleShiftMACE)
 // - mace/data/atomic_data (data & AtomicData)
 // - mace/modules/utils.py (ctx & prepare_graph)
-// - mace/modules/blockse.py (self.interactions & RealAgnosticResidualInteractionBlock)
+// - mace/modules/blocks.py (self.interactions & RealAgnosticResidualInteractionBlock)
 // - e3nn/e3nn/o3/_linear.py (o3.Linear)
+// - e3nn/e3nn/nn/_fc.py (self.conv_tp_weights & FullyConnectedNet & _Layer)
+// - e3nn/e3nn/math/_normalize_activation.py (normalize2mom)
