@@ -547,15 +547,6 @@ fn calculate_interaction(
 
     // ---- Port `tp_weights` ----
 
-    print!("\x1b[92m");
-    edge_feats.print()?;
-    model[&format!("interactions.{i}.conv_tp_weights.layer0.weight")].print()?;
-    model[&format!("interactions.{i}.conv_tp_weights.layer1.weight")].print()?;
-    model[&format!("interactions.{i}.conv_tp_weights.layer2.weight")].print()?;
-    model[&format!("interactions.{i}.conv_tp_weights.layer3.weight")].print()?;
-    print!("\x1b[39m");
-    std::io::stdout().flush()?;
-
     // tp_weights is the result of forwarding `self.conv_tp_weights`, which is an instance of
     // `e3nn.nn.FullyConnectedNet`.
     // FullyConnectedNet has four `_Layer`s. The activation function (`act`) is `silu`.
@@ -607,21 +598,29 @@ fn calculate_interaction(
 
     // edge_feats [num_basis, num_edges]
     let x = [&edge_feats, &w0].einsum("be,αb->αe", engine)?;
-    x.print()?;
     let x = x.silu(engine)?.scale_real(cst, engine)?;
-    x.print()?;
     let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
-    x.print()?;
     let x = x.silu(engine)?.scale_real(cst, engine)?;
-    x.print()?;
     let x = [&x, &w2].einsum("βe,γβ->γe", engine)?;
-    x.print()?;
     let x = x.silu(engine)?.scale_real(cst, engine)?;
-    x.print()?;
     let tp_weights = [&x, &w3].einsum("γe,δγ->δe", engine)?; // [num_δ, num_e]
     println!("tp_weights");
     tp_weights.print()?;
     // correct up to here now.
+
+    // ---- Port `mji` ----
+
+    // In the official implementation (mace-torch):
+    // `mji` is the output tensor of `self.conv_tp`.
+    // `self.conv_tp` is an instance of `mace.modules.wrapper_ops.TensorProduct`.
+    // If I don't use cuda cuEQ or OEQ, `mace.modules.wrapper_ops.TensorProduct` is `e3nn.o3.TensorProduct`.
+    // `e3nn.o3.TensorProduct` is defined in `e3nn/o3/_tensor_product/_tensor_product.py`.
+    // `e3nn.o3.TensorProduct.forward` contains the "compiled main".
+
+    print!("\x1b[94m");
+    model["interactions.0.conv_tp.weight"].print()?; // a blank tensor
+    print!("\x1b[39m");
+    std::io::stdout().flush()?;
 
     if true {
         panic!();
