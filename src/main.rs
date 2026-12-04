@@ -547,7 +547,7 @@ fn calculate_interaction(
 
     // ---- Port `tp_weights` ----
 
-    print!("\x1b[91m");
+    print!("\x1b[92m");
     edge_feats.print()?;
     model[&format!("interactions.{i}.conv_tp_weights.layer0.weight")].print()?;
     model[&format!("interactions.{i}.conv_tp_weights.layer1.weight")].print()?;
@@ -591,23 +591,37 @@ fn calculate_interaction(
     let w2 = w2.scale_real(1.0f64 / (num_2 as f64).sqrt(), engine)?;
     let w3 = w3.scale_real(1.0f64 / (num_3 as f64).sqrt(), engine)?;
 
+    // ==== 2026-12-04 ====
+
+    // Yet another magic number...
+    // I obtained it by modifying the Python o3nn code
+    // 1. Go to e3nn/e3nn/math/_normalize_activation.py
+    // 2. Add this line in `normalize2mom.forward`:
+    //        print(f"\x1b[92m{self.cst=}\x1b[39m")
+    // 3. Then go to the mace-torch repo (local copy), run `pip install --force-reinstall "e3nn @ path/to/e3nn-0.4.4"`
+    // 4. run mace_eval_configs
+    // 5. Now I obtain the number.
+    // Again I couldn't find the number in the converted .model file (.safetensors file)
+    // and I'm not sure what's perticularly special with this number... [TODO]
+    let cst = 1.6791767923989418f64;
+
     // edge_feats [num_basis, num_edges]
     let x = [&edge_feats, &w0].einsum("be,αb->αe", engine)?;
     x.print()?;
-    // correct up to here currently.
-    let x = x.silu(engine)?;
+    let x = x.silu(engine)?.scale_real(cst, engine)?;
     x.print()?;
     let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
     x.print()?;
-    let x = x.silu(engine)?;
+    let x = x.silu(engine)?.scale_real(cst, engine)?;
     x.print()?;
     let x = [&x, &w2].einsum("βe,γβ->γe", engine)?;
     x.print()?;
-    let x = x.silu(engine)?;
+    let x = x.silu(engine)?.scale_real(cst, engine)?;
     x.print()?;
     let tp_weights = [&x, &w3].einsum("γe,δγ->δe", engine)?; // [num_δ, num_e]
     println!("tp_weights");
     tp_weights.print()?;
+    // correct up to here now.
 
     if true {
         panic!();
