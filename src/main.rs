@@ -9,10 +9,10 @@ use antiferro_pretty::Pretty;
 use std::error::Error;
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
-use tenferro_runtime::{CoreOps, Tensor};
+use tenferro_runtime::{CoreOps, SliceConfig, Tensor};
 
 use crate::real_spherical_harmonics::real_spherical_harmonics;
-use crate::xyz::{Atom, read_xyz_file};
+use crate::xyz::read_xyz_file;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -507,7 +507,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let num_interactions = *model["num_interactions"].get::<i64>(&[])? as usize;
     for i in 0..num_interactions {
         println!("\x1b[92minteraction {i}\x1b[39m");
-        calculate_interaction(i, &model, &node_feats, &mut engine, num_nodes, &edge_feats)?;
+        calculate_interaction(
+            i,
+            &model,
+            &node_feats,
+            &mut engine,
+            num_nodes,
+            &edge_feats,
+            &edge_index,
+            num_edges,
+            &edge_attrs,
+        )?;
     }
 
     Ok(())
@@ -520,6 +530,9 @@ fn calculate_interaction(
     engine: &mut CpuEngine,
     num_nodes: usize,
     edge_feats: &Tensor,
+    edge_index: &Tensor,
+    num_edges: usize,
+    edge_attrs: &Tensor,
 ) -> Result<(), Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -527,7 +540,7 @@ fn calculate_interaction(
 
     // o3.Linear again
     // update node_feats
-    let node_feats = {
+    let (node_feats, num_fnodes) = {
         let weight = &model[&format!("interactions.{i}.linear_up.weight")]; // [num_fnodes*num_nodes]
         let num_fnodes = weight.shape()[0] / num_nodes; // TODO probably num_fnodes == num_nodes
         let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
@@ -538,7 +551,7 @@ fn calculate_interaction(
         let a = [&a, &weight].einsum("nc,fn->fc", engine)?; // [num_fnodes, num_config_atoms]
 
         // The calculation was simple than I expected
-        a
+        (a, num_fnodes)
     };
     println!("node_feats");
     node_feats.print()?;
@@ -615,18 +628,56 @@ fn calculate_interaction(
     // `self.conv_tp` is an instance of `mace.modules.wrapper_ops.TensorProduct`.
     // If I don't use cuda cuEQ or OEQ, `mace.modules.wrapper_ops.TensorProduct` is `e3nn.o3.TensorProduct`.
     // `e3nn.o3.TensorProduct` is defined in `e3nn/o3/_tensor_product/_tensor_product.py`.
-    // `e3nn.o3.TensorProduct.forward` contains the "compiled main".
 
+    /*
     print!("\x1b[94m");
     model["interactions.0.conv_tp.weight"].print()?; // a blank tensor
     print!("\x1b[39m");
     std::io::stdout().flush()?;
+    */
+
+    // `node_feats[edge_index[0]]`
+    let x = {
+        // TODO: This is not elegant; Can I use tenferro slice and gather instead?
+        let mut colmaj = Vec::new();
+
+        // Get the edge "sender" atom indices.
+        let edge_index_0 = edge_index.slice(
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![num_nodes, 1],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?; // [num_nodes(130), 1]
+
+        for i in edge_index_0.as_slice::<i32>()? {
+            // The "slice" in the above line (Rust slice) and
+            // the "slice" in the below line (tenferro slice operation) are different concepts.
+            let b = node_feats.slice(
+                SliceConfig {
+                    starts: vec![0, *i as usize],
+                    limits: vec![num_fnodes, (*i as usize) + 1],
+                    strides: vec![1, 1],
+                },
+                engine,
+            )?; // [num_fnodes, 1]
+
+            colmaj.extend_from_slice(&b.as_slice::<f64>()?);
+        }
+
+        Tensor::from_vec_col_major(vec![num_fnodes, num_nodes], colmaj)? // [num_fnodes(128), num_nodes(130)]
+    };
+    print!("\x1b[92m");
+    x.print()?;
+    print!("\x1b[39m");
+    std::io::stdout().flush()?;
+
+    // put `print(self._compiled_main_left_right.code) in `forward`
 
     if true {
         panic!();
     }
-
-    // I realize I missed `normalize2mom`!
 
     Ok(())
 }
