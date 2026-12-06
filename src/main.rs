@@ -299,7 +299,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     // - `__torch__.torch.functional.___torch_mangle_0.tensordot` -> `torch.tensordot`
     // - `torch.size(x)` -> `x.size()`
     // - `torch.slice(getattr_1, 0, -1)`, for example -> `getattr_1[0]`
+    // - `_1 = torch_slice(reshape_2, 0, 0, <whatever?>)` -> just `_1 = reshape_2`
+    //   922...807 = 1 << 63)
     // - `torch.add(getitem, [128])`, for example -> `[getitem, 128]` (Use Python's list! Calling it `add` confused me VERY much! It was no tensor addition at all; It's more like tensor cat!)
+    // - `annotate(List[int], [])` -> `[]` (2026-12-06)
+    // - `torch.expand(empty, getitem2)` -> `empty.expand(1, 1, getitem2)` add 1's accodingly! (in this case getitem2 is the size of 3rd dimension) (2026-12-06)
+    // - `torch.broadcast_tensors([expand, expand_1])` -> remove `[` and `]`. (2026-12-06)
+    // - `torch.broatcast_to(x1, add)` -> change `add` to `tuple(add)`. (2026-12-06)
     //
     // Now I know how to calculate it but I still don't understand why these operations
     // are for E(3) equivalent version of x -> Wx+b.
@@ -635,6 +641,8 @@ fn calculate_interaction(
     print!("\x1b[39m");
     std::io::stdout().flush()?;
     */
+
+    // ==== 2026-12-06 ====
 
     // `node_feats[edge_index[0]]`
     let x = {
