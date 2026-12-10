@@ -892,6 +892,11 @@ fn calculate_interaction(
     mji.print()?;
     // Finally I have mji
 
+    // ---- Port `message` ----
+
+    // `message` is the return value of `scatter_sum`.
+    // `scatter_sum`
+
     if true {
         panic!();
     }
