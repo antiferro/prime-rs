@@ -302,10 +302,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     // - `_1 = torch_slice(reshape_2, 0, 0, <whatever?>)` -> just `_1 = reshape_2`
     //   922...807 = 1 << 63)
     // - `torch.add(getitem, [128])`, for example -> `[getitem, 128]` (Use Python's list! Calling it `add` confused me VERY much! It was no tensor addition at all; It's more like tensor cat!)
+    //   Or torch.add(getattr_4, [-1]) -> `[*getitem, -1]` (2026-12-09)
     // - `annotate(List[int], [])` -> `[]` (2026-12-06)
-    // - `torch.expand(empty, getitem2)` -> `empty.expand(1, 1, getitem2)` add 1's accodingly! (in this case getitem2 is the size of 3rd dimension) (2026-12-06)
+    // - !!!!! `torch.expand(empty, getitem2)` -> `empty.expand(1, 1, getitem2)` add 1's accodingly! (in this case getitem2 is the size of 3rd dimension) (2026-12-06)
+    //   => I was wrong. `torch.expand(empty, getitem2)` -> `empty.expand(getitem2)`; Do not add 1's! (2026-12-10)
     // - `torch.broadcast_tensors([expand, expand_1])` -> remove `[` and `]`. (2026-12-06)
     // - `torch.broatcast_to(x1, add)` -> change `add` to `tuple(add)`. (2026-12-06)
+    // - ```
+    //   _2 = torch.slice(reshape_1, 0, 0, 922...807)
+    //   getitem_7 = torch.slice(_3, 1, 4, 9)
+    //   ```
+    //    |
+    //    V
+    //   ```
+    //   getitem_7 = reshape_1[:, 4:9]
+    //   ```
+    //   (2026-12-09)
     //
     // Now I know how to calculate it but I still don't understand why these operations
     // are for E(3) equivalent version of x -> Wx+b.
@@ -653,11 +665,12 @@ fn calculate_interaction(
         let edge_index_0 = edge_index.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![num_nodes, 1],
+                limits: vec![num_edges, 1],
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [num_nodes(130), 1]
+        )?; // [num_edges(130), 1]
+        // It should have been num_edges, not num_nodes!
 
         for i in edge_index_0.as_slice::<i32>()? {
             // The "slice" in the above line (Rust slice) and
@@ -674,7 +687,7 @@ fn calculate_interaction(
             colmaj.extend_from_slice(&b.as_slice::<f64>()?);
         }
 
-        Tensor::from_vec_col_major(vec![num_fnodes, num_nodes], colmaj)? // [num_fnodes(128), num_nodes(130)]
+        Tensor::from_vec_col_major(vec![num_fnodes, num_edges], colmaj)? // [num_fnodes(128), num_edges(130)]
     };
     print!("\x1b[92m");
     x.print()?;
@@ -682,6 +695,190 @@ fn calculate_interaction(
     std::io::stdout().flush()?;
 
     // put `print(self._compiled_main_left_right.code) in `forward`
+
+    // ==== 2026-12-09 ====
+
+    // ==== 2026-12-10 ====
+
+    {
+        let x1 = x;
+        let x2 = edge_attrs; // called "y" in Python e3nn source
+        let w = tp_weights; // called "real_weight" in Python e3nn source
+
+        // [] is <colmaj> order in the comments below
+        // Reverse order from the Python e3nn source code!
+
+        // If someone happen to read the comments below
+        // I'm sorry but they may not be helpful to you... (thank you)
+        // The tensor shape numbers below (130 etc) are specific to the model and the molecule
+        // I'm testing the computation against.
+        // I'm reading the e3nn's source code
+        // by extracting the Pytorch graph calculation
+        // with `self._compiled_main_left_right.code`.
+
+        println!("x1");
+        x1.print()?;
+        // [128, 130]
+        // ~ broadcast_to [128, 130]
+        // ~ reshape [128, 130]
+        // ~ reshape_3 [1, 128, 130]
+        // ~ reshape_9 [128, 130]
+        // ~ reshape_13 [128, 130]
+        // ~ reshape_16 [128, 130]
+        // ~ reshape_19 [128, 130]
+
+        println!("x2");
+        x2.print()?;
+        // [16, 130]
+        // ~ broadcast_to_1 [16, 130]
+        // ~ reshape_1 [16, 130]
+
+        println!("w");
+        w.print()?;
+        // [512, 130]
+        // ~ broatcast_to_2 [512, 130]
+        // ~ reshape_2 [512, 130]
+
+        // num_edges = 130 in this example
+
+        // getitem_4 = 128
+
+        // ~~~~ slices of x2 ~~~~
+
+        let a0 = x2.slice(
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![1, num_edges],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        // [1, 130]
+        // ~ getitem_5 [1, 130]
+        // ~ reshape_10 [1, 130]
+        let a0_ = a0.reshape(&[1, 1, num_edges], engine)?;
+        // ~ reshape_4 [1, 1, 130]
+
+        let a1 = x2.slice(
+            SliceConfig {
+                starts: vec![1, 0],
+                limits: vec![4, num_edges],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        // [3, 130]
+        // ~ getitem_6 [3, 130]
+        let a1_ = a1.reshape(&[3, 1, num_edges], engine)?;
+        // ~ reshape_5 [3, 1, 130]
+
+        let a2 = x2.slice(
+            SliceConfig {
+                starts: vec![4, 0],
+                limits: vec![9, num_edges],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        // [5, 130]
+        // ~ getitem_7 [5, 130]
+        let a2_ = a2.reshape(&[5, 1, num_edges], engine)?;
+        // ~ reshape_6 [5, 1, 130]
+
+        let a3 = x2.slice(
+            SliceConfig {
+                starts: vec![9, 0],
+                limits: vec![16, num_edges],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        // [7, 130]
+        // ~ getitem_8 [7, 130]
+        let a3_ = a3.reshape(&[7, 1, num_edges], engine)?;
+        // ~ reshape_7 [7, 1, 130]
+
+        // ~~~~ slices of w ~~~~
+
+        let b0 = w.slice(
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![128, num_edges],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        // [128, 130]
+        // ~ getitem_9 [128, 130]
+        let b0_ = b0.reshape(&[1, 128, num_edges], engine)?;
+        // ~ reshape_8 [1, 128, 130]
+
+        let b1 = w.slice(
+            SliceConfig {
+                starts: vec![128, 0],
+                limits: vec![256, num_edges],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        // [128, 130]
+        // ~ getitem_10 [128, 130]
+        let b1_ = b1.reshape(&[1, 128, num_edges], engine)?;
+        // ~ reshape_12 [1, 128, 130]
+
+        let b2 = w.slice(
+            SliceConfig {
+                starts: vec![256, 0],
+                limits: vec![384, num_edges],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        // [128, 130]
+        // ~ getitem_11 [128, 130]
+        let b2_ = b2.reshape(&[1, 128, num_edges], engine)?;
+        // ~ reshape_15 [1, 128, 130]
+
+        let b3 = w.slice(
+            SliceConfig {
+                starts: vec![384, 0],
+                limits: vec![512, num_edges],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        // [128, 130]
+        // ~ getitem_12 [128, 130]
+        let b3_ = b3.reshape(&[1, 128, num_edges], engine)?;
+        // ~ reshape_18 [1, 128, 130]
+
+        // ~~~~ einsums ~~~~
+
+        // Don't confuse the a's and b's of `a0`, `b0' (tensors) etc
+        // and those of einsum indices.
+
+        // Einsum like "ca,ca->ca" is effectively just an hadamard product
+        // or * in pytorch, .* in julia and .mul in tenferro
+
+        /*
+        let c0 = &[x1, b0, a0].einsum("ca,cab,cb->ca", engine)?;
+        // [128, 130]
+        // ~ reshape_11
+        */
+
+        // Remember tenferro is colmajor
+        // but pyTorch is rowmajor
+        // so I should flip the einsum order!
+
+        let c0 = &[&x1, &b0_].einsum("ac,bac->bac", engine)?;
+        let c0 = &[&c0, &a0].einsum("bac,bc->ac", engine)?;
+
+        let c1 = &[&x1, &b1_].einsum("ac,bac->bac", engine)?;
+        let c1 = &[&c1, &a1_].einsum("cbd,acd->abd", engine)?;
+
+        c1.print()?;
+        // OK so far
+    }
 
     if true {
         panic!();
