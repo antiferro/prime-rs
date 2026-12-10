@@ -700,7 +700,7 @@ fn calculate_interaction(
 
     // ==== 2026-12-10 ====
 
-    {
+    let mji = {
         let x1 = x;
         let x2 = edge_attrs; // called "y" in Python e3nn source
         let w = tp_weights; // called "real_weight" in Python e3nn source
@@ -872,13 +872,25 @@ fn calculate_interaction(
 
         let c0 = &[&x1, &b0_].einsum("ac,bac->bac", engine)?;
         let c0 = &[&c0, &a0].einsum("bac,bc->ac", engine)?;
+        let c0 = c0.reshape(&[128, num_edges], engine)?; // ~reshape_11
 
         let c1 = &[&x1, &b1_].einsum("ac,bac->bac", engine)?;
         let c1 = &[&c1, &a1_].einsum("cbd,acd->abd", engine)?;
+        let c1 = c1.reshape(&[384, num_edges], engine)?; // ~reshape_14
 
-        c1.print()?;
-        // OK so far
-    }
+        let c2 = &[&x1, &b2_].einsum("ac,bac->bac", engine)?;
+        let c2 = &[&c2, &a2_].einsum("cbd,acd->abd", engine)?;
+        let c2 = c2.reshape(&[640, num_edges], engine)?; // ~reshape_17
+
+        let c3 = &[&x1, &b3_].einsum("ac,bac->bac", engine)?;
+        let c3 = &[&c3, &a3_].einsum("cbd,acd->abd", engine)?;
+        let c3 = c3.reshape(&[896, num_edges], engine)?; // ~reshape_20
+
+        Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [2048, num_edges]
+    };
+    println!("mji");
+    mji.print()?;
+    // Finally I have mji
 
     if true {
         panic!();
