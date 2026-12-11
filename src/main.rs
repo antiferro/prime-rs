@@ -10,6 +10,7 @@ use std::error::Error;
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
 use tenferro_runtime::{CoreOps, SliceConfig, Tensor};
+use tenferro_tensor::DType;
 
 use crate::real_spherical_harmonics::real_spherical_harmonics;
 use crate::xyz::read_xyz_file;
@@ -535,6 +536,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             &edge_index,
             num_edges,
             &edge_attrs,
+            num_config_atoms,
         )?;
     }
 
@@ -551,6 +553,7 @@ fn calculate_interaction(
     edge_index: &Tensor,
     num_edges: usize,
     edge_attrs: &Tensor,
+    num_config_atoms: usize,
 ) -> Result<(), Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -892,10 +895,65 @@ fn calculate_interaction(
     mji.print()?;
     // Finally I have mji
 
+    // ==== 2026-11-11 ====
+
     // ---- Port `message` ----
 
-    // `message` is the return value of `scatter_sum`.
-    // `scatter_sum`
+    // (colmaj)
+    // `message` [2048, num_config_atoms(12)] is the return value of `mace.tools.scatter_sum`.
+    // `scatter_sum` takes tensor arguments:
+    //  - `src=mji` [2048, num_edges(130)]
+    //  - `index=edge_index[1]` [num_edges(130)]
+    //  - `dim=0`
+    //  - `dim_size=node_feats.shape[0]`, which is num_config_atoms(12).
+
+    // Perhaps this is the "message-passing"
+
+    let message = {
+        let index = edge_index.slice(
+            SliceConfig {
+                starts: vec![0, 1],
+                limits: vec![num_edges, 2],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?; // [1, num_edges]
+        let index = index.reshape(&[num_edges], engine)?; // [num_edges]
+
+        /*
+        let index = index.broadcast_in_dim(&[2048, num_edges], &[1], engine)?; // [2048, num_edges]
+        println!("index");
+        index.print()?;
+        */
+
+        let src = mji;
+
+        /*
+        let x = Tensor::zeros(DType::F64, vec![num_config_atoms, 2048])?;
+        let x = x
+        */
+        // `scatter_sum` operation
+        // consider Using `scatter` of tenferro TODO!
+        println!("foobarbar");
+        let mut colmaj = Vec::new();
+        for idx_config_atoms in 0..num_config_atoms {
+            for idx_j in 0..2048 {
+                let mut value = 0.0;
+                for (idx_edges, idx_config_atoms_) in index.as_slice::<i32>()?.iter().enumerate() {
+                    if (*idx_config_atoms_ as usize) == idx_config_atoms {
+                        value += src.get(&[idx_j, idx_edges])?;
+                    }
+                }
+                colmaj.push(value);
+            }
+        }
+        println!("frob frob");
+        Tensor::from_vec_col_major(vec![2048, num_config_atoms], colmaj)?
+    };
+    println!("message");
+    message.print()?;
+    // success!
+    // my triple for loops is not elegant though TODO
 
     if true {
         panic!();

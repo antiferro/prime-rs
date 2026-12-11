@@ -9,3 +9,4 @@ tsci-specials = { git = "https://github.com/tensor4all/tenferro-sci-rs.git" }
 tenferro-einsum = "0.13"
 tenferro-cpu = "0.13"
 tenferro-runtime = "0.13"
+tenferro-tensor = "0.13"
