@@ -955,6 +955,136 @@ fn calculate_interaction(
     // success!
     // my triple for loops is not elegant though TODO
 
+    // In the reference implementation (mace-torch),
+    // there is a step `truncate_ghosts`.
+    // Just for now i don't implement it.
+    // (I don't see any effect of `truncate_ghosts` in my
+    // specific test case (CH3OCOOCH3 and mace-mp-0a-small model))
+
+    // ---- Port `self.linear(message) / self.avg_num_neighbors` ----
+    // Compiled graph on e3 again
+
+    let message = {
+        // let x = message; // [2048, num_config_atoms]
+        let w = &model[&format!("interactions.{i}.linear.weight")]; // [65536]
+
+        // ~+~+~+~
+
+        let a0 = message.slice(
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![128, num_config_atoms],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?; // [128, num_config_atoms] ~ reshape_2
+        let a0 = a0.reshape(&[1, 128, num_config_atoms], engine)?;
+
+        let a1 = message.slice(
+            SliceConfig {
+                starts: vec![128, 0],
+                limits: vec![128 + 384, num_config_atoms],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?; // [384, num_config_atoms] ~ reshape_3
+        let a1 = a1.reshape(&[3, 128, num_config_atoms], engine)?;
+
+        let a2 = message.slice(
+            SliceConfig {
+                starts: vec![512, 0],
+                limits: vec![512 + 640, num_config_atoms],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?; // [640, num_config_atoms] ~ reshape_4
+        let a2 = a2.reshape(&[5, 128, num_config_atoms], engine)?;
+
+        let a3 = message.slice(
+            SliceConfig {
+                starts: vec![1152, 0],
+                limits: vec![1152 + 896, num_config_atoms],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?; // [896, num_config_atoms] ~ reshape_4
+        let a3 = a3.reshape(&[7, 128, num_config_atoms], engine)?;
+
+        // ~+~+~+~
+
+        let b0 = w.slice(
+            SliceConfig {
+                starts: vec![0],
+                limits: vec![16384],
+                strides: vec![1],
+            },
+            engine,
+        )?; // [16384]
+        let b0 = b0.reshape(&[128, 128], engine)?;
+
+        let b1 = w.slice(
+            SliceConfig {
+                starts: vec![16384],
+                limits: vec![16384 + 16384],
+                strides: vec![1],
+            },
+            engine,
+        )?; // [16384]
+        let b1 = b1.reshape(&[128, 128], engine)?;
+
+        let b2 = w.slice(
+            SliceConfig {
+                starts: vec![32768],
+                limits: vec![32768 + 16384],
+                strides: vec![1],
+            },
+            engine,
+        )?; // [16384]
+        let b2 = b2.reshape(&[128, 128], engine)?;
+
+        let b3 = w.slice(
+            SliceConfig {
+                starts: vec![49152],
+                limits: vec![49152 + 16384],
+                strides: vec![1],
+            },
+            engine,
+        )?; // [16384]
+        let b3 = b3.reshape(&[128, 128], engine)?;
+
+        // =-=-=-=-=-=-=
+
+        let another_magic_number_again = 0.088388347648318447;
+
+        let a0 = a0.scale_real(another_magic_number_again, engine)?;
+        let a1 = a1.scale_real(another_magic_number_again, engine)?;
+        let a2 = a2.scale_real(another_magic_number_again, engine)?;
+        let a3 = a3.scale_real(another_magic_number_again, engine)?;
+
+        // =-=-=-=-=-=-=
+
+        // a is "lαc" [num_l, 128, num_config_atoms] (in COLMAJ) (num_l is 1, 3, 5, 7 for a0, ..., a3)
+        // b is "αβ" [128, 128]
+        // ```pseudo-pytorch-python
+        // x = tensordot(a0, b0, ([1], [0]), None, ) # As if "cαl,αβ->clβ" (in rowmaj)
+        // x = torch.permute(x, [0, 2, 1]) # As if "clβ->cβl" (in rowmaj)
+        // ```
+
+        // But I'm computing in colmaj!
+        let x0 = [&a0, &b0].einsum("lαc,βα->lβc", engine)?;
+        let x1 = [&a1, &b1].einsum("lαc,βα->lβc", engine)?;
+        let x2 = [&a2, &b2].einsum("lαc,βα->lβc", engine)?;
+        let x3 = [&a3, &b3].einsum("lαc,βα->lβc", engine)?;
+
+        let x0 = x0.reshape(&[128, num_config_atoms], engine)?;
+        let x1 = x1.reshape(&[384, num_config_atoms], engine)?;
+        let x2 = x2.reshape(&[640, num_config_atoms], engine)?;
+        let x3 = x3.reshape(&[896, num_config_atoms], engine)?;
+
+        let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?; // [2048, num_config_atoms]
+        y.print()?;
+    };
+
     if true {
         panic!();
     }
