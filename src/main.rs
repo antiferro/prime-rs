@@ -1082,8 +1082,18 @@ fn calculate_interaction(
         let x3 = x3.reshape(&[896, num_config_atoms], engine)?;
 
         let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?; // [2048, num_config_atoms]
-        y.print()?;
+
+        // ==== 2026-12-12 ====
+
+        let avg_num_neighbors = &model[&format!("interactions.{i}.avg_num_neighbors")]; // []
+        let y = y.div(avg_num_neighbors, engine)?; // [2048, num_config_atoms]
+        // Result is correct up to here.
+
+        // y.reshape(&[16, 128, num_config_atoms], engine)?
+        // NEXT: port `reshape_irreps`
+        y
     };
+    message.print()?;
 
     if true {
         panic!();
