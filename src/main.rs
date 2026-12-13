@@ -526,7 +526,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let num_interactions = *model["num_interactions"].get::<i64>(&[])? as usize;
     for i in 0..num_interactions {
         println!("\x1b[92minteraction {i}\x1b[39m");
-        calculate_interaction(
+        let (node_feats, sc) = calculate_interaction(
             i,
             &model,
             &node_feats,
@@ -537,7 +537,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             num_edges,
             &edge_attrs,
             num_config_atoms,
+            &node_attrs,
+            num_model_atoms,
         )?;
+
+        node_feats.print()?;
+        sc.print()?;
+
+        if true {
+            panic!();
+        }
     }
 
     Ok(())
@@ -554,10 +563,72 @@ fn calculate_interaction(
     num_edges: usize,
     edge_attrs: &Tensor,
     num_config_atoms: usize,
-) -> Result<(), Box<dyn Error>> {
+    node_attrs: &Tensor,
+    num_model_atoms: usize,
+) -> Result<(Tensor, Tensor), Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
     // which is defined in mace/modules/blocks.py.
+
+    // /-/-/-/-/-/-/-/-/-/-/
+
+    // I haven't written code for `sc`
+    // 2026-12-13
+
+    print!("\x1b[91m");
+
+    // `sc` is the result tensor of `self.skip_tp`.
+    // `self.skip_tp` is an instance of `mace.modules.wrapper_ops.FullyConnectedTensorProduct`.
+    // `mace.modules.wrapper_ops.FullyConnectedTensorProduct` is an wrapper around `e3nn.o3.FullyConnectedTensorProduct`
+    // (e3nn/o3/_tensor_product/_sub.py).
+    // `e3nn.o3.FullyConnectedTensorProduct` is a subclass of `e3nn.o3.TensorProduct`
+    //
+    // compiled graph again.
+
+    let sc = {
+        let x1 = node_feats; // [128, num_config_atoms]
+        // ~ broadcast_to
+        // ~ reshape
+        // ~ reshape_6
+
+        // let x1_ = x1.reshape(&[1, 128, num_config_atoms], engine); // useless
+        // ~ reshape_3
+
+        let x2 = node_attrs; // [num_model_atoms(89), num_config_atoms]
+        // ~ broadcast_to_1
+        // ~ reshape_1
+        // ~ reshape_7
+
+        // let x2_ = x2.reshape(&[1, 89, num_config_atoms], engine); // useless
+        // ~ reshape_4
+
+        let w = &model[&format!("interactions.{i}.skip_tp.weight")]; // [16384*num_model_atoms (1458176)]
+        // ~ reshape_2
+        // ~ getitem_4
+
+        let w_ = w.reshape(&[128, num_model_atoms, 128], engine)?;
+        // ~ reshape_5
+
+        /*
+        x1.print()?;
+        x2.print()?;
+        w.print()?;
+        */
+
+        let some_magic_number_from_reference_implementation = 0.0093691461124482678; // TODO
+        let mul = x2.scale_real(some_magic_number_from_reference_implementation, engine)?;
+
+        let z = [&mul, &x1].einsum("bc,ac->abc", engine)?; // ~einsum_1
+        let z = [&z, &w_].einsum("ψφα,βφψ->βα", engine)?; // [128, num_config_atoms] ~ tensordot
+        z
+    };
+    println!("sc");
+    sc.print()?;
+
+    print!("\x1b[39m");
+    std::io::stdout().flush()?;
+
+    // /-/-/-/-/-/-/-/-/-/-/
 
     // o3.Linear again
     // update node_feats
@@ -1141,11 +1212,7 @@ fn calculate_interaction(
     };
     result.print()?;
 
-    if true {
-        panic!();
-    }
-
-    Ok(())
+    Ok((result, sc))
 }
 
 // Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
