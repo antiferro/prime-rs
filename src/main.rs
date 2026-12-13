@@ -557,13 +557,48 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn calculate_product() -> Result<(), Box<dyn Error>> {
+    // ---- port self.symmetric_contractions ----
+
+    // `self.symmetric_contractions` is an instance of `mace.modules.wrapper_ops.SymmetricContractionWrapper`.
+    // It is a wrapper aronud `mace.modules.symmetric_contraction.SymmetricContraction`.
+    //
+
+    // ---- port self.linear ----
+
     // In the reference implementation (official mace-torch):
     // `product` is an item of `self.products`.
-    // `self.products` is a `torch.nn.ModuleList`; containing only `prod`.
+    // `self.products` is a `torch.nn.ModuleList`; containing only `prod`..code` is same
     // `prod` is an instance of `mace.modules.blocks.EquivariantProductBasisBlock`. (not Equiva<le>nt! it's equiva<ria>nt!)
     // `mace.modules.blocks.EquivariantProductBasisBlock` is a wrapper around `mace.modules.wrapper_ops.Linear`. Again.
 
+    /*
+    calculate_product_common(
+        &model[&format!("products.{i}.linear.weight")],
+        num_nodes,
+        &mut engine,
+        &node_feats,
+    )?;
+    */
+
     Ok(())
+}
+
+fn calculate_product_common(
+    weight: &Tensor,
+    num_nodes: usize,
+    engine: &mut CpuEngine,
+    node_feats: &Tensor,
+) -> Result<(Tensor, usize), Box<dyn Error>> {
+    let num_fnodes = weight.shape()[0] / num_nodes; // TODO probably num_fnodes == num_nodes
+    let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
+
+    // Another magic number
+    let a = node_feats.scale_real(0.088388347648318447, engine)?; // [num_nodes, num_config_atoms]
+
+    let a = [&a, &weight].einsum("nc,fn->fc", engine)?; // [num_fnodes, num_config_atoms]
+
+    // The calculation was simple than I expected
+    Ok((a, num_fnodes))
 }
 
 fn calculate_interaction(
@@ -646,19 +681,12 @@ fn calculate_interaction(
 
     // o3.Linear again
     // update node_feats
-    let (node_feats, num_fnodes) = {
-        let weight = &model[&format!("interactions.{i}.linear_up.weight")]; // [num_fnodes*num_nodes]
-        let num_fnodes = weight.shape()[0] / num_nodes; // TODO probably num_fnodes == num_nodes
-        let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
-
-        // Another magic number
-        let a = node_feats.scale_real(0.088388347648318447, engine)?; // [num_nodes, num_config_atoms]
-
-        let a = [&a, &weight].einsum("nc,fn->fc", engine)?; // [num_fnodes, num_config_atoms]
-
-        // The calculation was simple than I expected
-        (a, num_fnodes)
-    };
+    let (node_feats, num_fnodes) = calculate_product_common(
+        &model[&format!("interactions.{i}.linear_up.weight")],
+        num_nodes,
+        engine,
+        &node_feats,
+    )?;
     println!("node_feats");
     node_feats.print()?;
 
