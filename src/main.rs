@@ -1095,6 +1095,52 @@ fn calculate_interaction(
     };
     message.print()?;
 
+    // ==== 2026-12-13 ====
+
+    // my rust port of `mace.modules.reshape_irreps`
+    let result = {
+        let a0 = message.slice(
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![1 * 128, num_config_atoms],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        let a1 = message.slice(
+            SliceConfig {
+                starts: vec![1 * 128, 0],
+                limits: vec![4 * 128, num_config_atoms],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        let a2 = message.slice(
+            SliceConfig {
+                starts: vec![4 * 128, 0],
+                limits: vec![9 * 128, num_config_atoms],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+        let a3 = message.slice(
+            SliceConfig {
+                starts: vec![9 * 128, 0],
+                limits: vec![16 * 128, num_config_atoms],
+                strides: vec![1, 1],
+            },
+            engine,
+        )?;
+
+        let a0 = a0.reshape(&[1, 128, num_config_atoms], engine)?;
+        let a1 = a1.reshape(&[3, 128, num_config_atoms], engine)?;
+        let a2 = a2.reshape(&[5, 128, num_config_atoms], engine)?;
+        let a3 = a3.reshape(&[7, 128, num_config_atoms], engine)?;
+
+        Tensor::concatenate(&[&a0, &a1, &a2, &a3], 0, engine)?
+    };
+    result.print()?;
+
     if true {
         panic!();
     }
