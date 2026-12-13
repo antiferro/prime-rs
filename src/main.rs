@@ -541,13 +541,27 @@ fn main() -> Result<(), Box<dyn Error>> {
             num_model_atoms,
         )?;
 
+        println!("node_feats");
         node_feats.print()?;
+        println!("sc");
         sc.print()?;
+
+        calculate_product()?;
 
         if true {
             panic!();
         }
     }
+
+    Ok(())
+}
+
+fn calculate_product() -> Result<(), Box<dyn Error>> {
+    // In the reference implementation (official mace-torch):
+    // `product` is an item of `self.products`.
+    // `self.products` is a `torch.nn.ModuleList`; containing only `prod`.
+    // `prod` is an instance of `mace.modules.blocks.EquivariantProductBasisBlock`. (not Equiva<le>nt! it's equiva<ria>nt!)
+    // `mace.modules.blocks.EquivariantProductBasisBlock` is a wrapper around `mace.modules.wrapper_ops.Linear`. Again.
 
     Ok(())
 }
