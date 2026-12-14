@@ -546,7 +546,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("sc");
         sc.print()?;
 
-        calculate_product()?;
+        calculate_product(&node_feats, &node_attrs, &model, &mut engine)?;
 
         if true {
             panic!();
@@ -556,12 +556,93 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn calculate_product() -> Result<(), Box<dyn Error>> {
+fn calculate_product(
+    node_feats: &Tensor,
+    node_attrs: &Tensor,
+    model: &HashMap<String, Tensor>,
+    engine: &mut CpuEngine,
+) -> Result<(), Box<dyn Error>> {
     // ---- port self.symmetric_contractions ----
 
+    // - mace/modules/models.py (ScaleShiftMACE)
     // `self.symmetric_contractions` is an instance of `mace.modules.wrapper_ops.SymmetricContractionWrapper`.
     // It is a wrapper aronud `mace.modules.symmetric_contraction.SymmetricContraction`.
-    //
+
+    // ==== 2026-12-14 ====
+
+    // < I'm reading mace/modules/symmetric_contraction.py. >
+    // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
+
+    {
+        let x = &node_feats; // [16, 128, num_config_atoms]
+        let y = &node_attrs; // [num_model_atoms, num_config_atoms]
+
+        /*
+        println!("x");
+        x.print()?;
+
+        println!("y");
+        y.print()?;
+        */
+
+        // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
+        // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
+        // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.0.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
+        // The "pseudocode" actually works as a valid python somehow.
+
+        let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
+
+        let out = {
+            let (x__, y__, w__, z__) = (
+                &model[&format!(
+                    "products.0.symmetric_contractions.contractions.0.U_matrix_{correlation}"
+                )],
+                &model["products.0.symmetric_contractions.contractions.0.weights_max"],
+                x,
+                y,
+            ); // confusing!
+
+            println!("x__");
+            x__.print()?; // 4D [23, 16, 16, 16] (colmaj)
+
+            println!("y__");
+            y__.print()?; // 3D [128 'α', 23 'β', num_model_atoms] what's 23?
+
+            println!("w__");
+            w__.print()?; // 3D [16, 128, num_config_atoms]
+
+            println!("z__");
+            z__.print()?; // 2D [num_model_atoms, num_config_atoms]
+
+            // pseudo (colmaj)
+            // tensordot = [z, y].einsum("mc,αβm->αβc") [128, 23, num_config_atoms]
+            // einsum = [tensordot, w].einsum("bda,cba->cbda")
+            // tensordot_1 = [einsum, x].einsum("adbc,baζη->ζηdc")
+
+            // ~`z` is at least 2D
+            // ~`y` is at least 1D
+            //
+            // ~`tensordot` is 4D
+            // ~`w` is 3D "abc"
+            //
+            // ~`einsum` is 4D
+            // ~`x` is at least 4D
+            //
+            // therefore...
+            // ~x = x__
+            // ~w = y__ or w__
+            // ~z = y__ or w__ or z__
+            // ~y = y__ or w__ or z__
+
+            let tensordot = [&z__, &y__].einsum("mc,αβm->αβc", engine)?;
+            let einsum = [&tensordot, &w__].einsum("bda,cba->cbda", engine)?;
+            let tensordot_1 = [&einsum, &x__].einsum("adbc,baζη->ζηdc", engine)?;
+            tensordot_1
+        };
+        println!("out");
+        out.print()?;
+        // result matches up to here
+    }
 
     // ---- port self.linear ----
 
@@ -569,7 +650,8 @@ fn calculate_product() -> Result<(), Box<dyn Error>> {
     // `product` is an item of `self.products`.
     // `self.products` is a `torch.nn.ModuleList`; containing only `prod`..code` is same
     // `prod` is an instance of `mace.modules.blocks.EquivariantProductBasisBlock`. (not Equiva<le>nt! it's equiva<ria>nt!)
-    // `mace.modules.blocks.EquivariantProductBasisBlock` is a wrapper around `mace.modules.wrapper_ops.Linear`. Again.
+    // `mace.modules.blocks.EquivariantProductBasisBlock` has
+    // - `self.linear`: `mace.modules.wrapper_ops.Linear` which I've ported as `calculate_product_common`.
 
     /*
     calculate_product_common(
@@ -1047,7 +1129,6 @@ fn calculate_interaction(
         */
         // `scatter_sum` operation
         // consider Using `scatter` of tenferro TODO!
-        println!("foobarbar");
         let mut colmaj = Vec::new();
         for idx_config_atoms in 0..num_config_atoms {
             for idx_j in 0..2048 {
@@ -1060,7 +1141,6 @@ fn calculate_interaction(
                 colmaj.push(value);
             }
         }
-        println!("frob frob");
         Tensor::from_vec_col_major(vec![2048, num_config_atoms], colmaj)?
     };
     println!("message");
