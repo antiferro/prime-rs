@@ -592,7 +592,7 @@ fn calculate_product(
 
         let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
 
-        let out = {
+        let mut out = {
             let (x__, y__, w__, z__) = (
                 &model[&format!(
                     "products.0.symmetric_contractions.contractions.0.U_matrix_{correlation}"
@@ -642,6 +642,47 @@ fn calculate_product(
         println!("out");
         out.print()?;
         // result matches up to here
+
+        // ==== 2026-12-15 ====
+
+        // contract_weights; .code again
+        {
+            let i = 0;
+
+            let x__ = &model[&format!(
+                "products.0.symmetric_contractions.contractions.0.U_matrix_{}",
+                correlation - i - 1
+            )]; // 3D [num_a, 16, 16] (colmaj)
+
+            x__.print()?;
+
+            let y__ =
+                &model[&format!("products.0.symmetric_contractions.contractions.0.weights.{i}")]; // ~weight
+            println!("weight"); // [128, num_a, num_model_atoms]
+
+            let z__ = &y; // [num_model_atoms, num_config_atoms]
+
+            // weight.print()?; // [128, num_a, num_model_atoms] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
+
+            let tensordot = [&z__, &y__].einsum("mc,αam->αac", engine)?;
+            let tensordot_1 = [&tensordot, &x__].einsum("αac,aβγ->βγαc", engine)?;
+            let c_tensor = tensordot_1;
+
+            println!("c_tensor");
+            c_tensor.print()?; // 16*16*128*num_config_atoms diagonal dense tensor? does it worth it in perspective of memory space?
+
+            let c_tensor = c_tensor.add(&out, engine)?;
+            println!("c_tensor");
+            c_tensor.print()?; // it worthes because eventually it's added to `out`
+
+            // print(contract_features.code)
+            // It's just an einsum
+            out = [&x, &c_tensor].einsum("cba,cdba->dba", engine)?;
+            println!("out");
+            out.print()?;
+
+            // correct up to here
+        }
     }
 
     // ---- port self.linear ----
