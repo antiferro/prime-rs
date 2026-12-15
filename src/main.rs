@@ -546,7 +546,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("sc");
         sc.print()?;
 
-        calculate_product(&node_feats, &node_attrs, &model, &mut engine)?;
+        let node_feats = calculate_product(
+            &node_feats,
+            &node_attrs,
+            &model,
+            &mut engine,
+            num_nodes,
+            i,
+            &sc,
+        )?;
 
         if true {
             panic!();
@@ -561,7 +569,10 @@ fn calculate_product(
     node_attrs: &Tensor,
     model: &HashMap<String, Tensor>,
     engine: &mut CpuEngine,
-) -> Result<(), Box<dyn Error>> {
+    num_nodes: usize,
+    products_i: usize,
+    sc: &Tensor,
+) -> Result<Tensor, Box<dyn Error>> {
     // ---- port self.symmetric_contractions ----
 
     // - mace/modules/models.py (ScaleShiftMACE)
@@ -573,7 +584,7 @@ fn calculate_product(
     // < I'm reading mace/modules/symmetric_contraction.py. >
     // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
 
-    {
+    let node_feats = {
         let x = &node_feats; // [16, 128, num_config_atoms]
         let y = &node_attrs; // [num_model_atoms, num_config_atoms]
 
@@ -706,10 +717,10 @@ fn calculate_product(
                 }
                 _ => panic!("not expected that"),
             }
-
-            // correct up to here
         }
-    }
+
+        out
+    };
 
     // ---- port self.linear ----
 
@@ -720,16 +731,20 @@ fn calculate_product(
     // `mace.modules.blocks.EquivariantProductBasisBlock` has
     // - `self.linear`: `mace.modules.wrapper_ops.Linear` which I've ported as `calculate_product_common`.
 
-    /*
-    calculate_product_common(
-        &model[&format!("products.{i}.linear.weight")],
+    // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
+    let (result, _) = calculate_product_common(
+        &model[&format!("products.{products_i}.linear.weight")],
         num_nodes,
-        &mut engine,
+        engine,
         &node_feats,
     )?;
-    */
+    let result = result.add(&sc, engine)?;
 
-    Ok(())
+    println!("result");
+    result.print()?;
+    // expected result!
+
+    Ok(result)
 }
 
 fn calculate_product_common(
