@@ -524,6 +524,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // ---- Port 'Interaction' and 'Product' ----
 
     let num_interactions = *model["num_interactions"].get::<i64>(&[])? as usize;
+    let mut node_feats_list = Vec::new();
     for i in 0..num_interactions {
         println!("\x1b[92minteraction {i}\x1b[39m");
         let (node_feats, sc) = calculate_interaction(
@@ -556,10 +557,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             &sc,
         )?;
 
-        if true {
-            panic!();
-        }
+        println!("\x1b[91m");
+        println!("node_feats");
+        node_feats.print()?;
+        println!("\x1b[39m");
+
+        node_feats_list.push(node_feats);
+
+        // correct if i==0
     }
+
+    println!("node_feats_list[1]");
+    node_feats_list[1].print()?; // UNEXPECTED result. TODO
 
     Ok(())
 }
@@ -598,7 +607,7 @@ fn calculate_product(
 
         // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
         // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
-        // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.0.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
+        // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
         // The "pseudocode" actually works as a valid python somehow.
 
         let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
@@ -606,9 +615,11 @@ fn calculate_product(
         let mut out = {
             let (x__, y__, w__, z__) = (
                 &model[&format!(
-                    "products.0.symmetric_contractions.contractions.0.U_matrix_{correlation}"
+                    "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{correlation}"
                 )],
-                &model["products.0.symmetric_contractions.contractions.0.weights_max"],
+                &model[&format!(
+                    "products.{products_i}.symmetric_contractions.contractions.0.weights_max"
+                )],
                 x,
                 y,
             ); // confusing!
@@ -664,15 +675,16 @@ fn calculate_product(
 
         for i in 0..loop_times {
             let x__ = &model[&format!(
-                "products.0.symmetric_contractions.contractions.0.U_matrix_{}",
+                "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
                 correlation - i - 1
             )]; // 3D [num_a, 16, 16] for i==0 (colmaj)
             // 2D [num_a, 16] for i==1
 
             x__.print()?;
 
-            let y__ =
-                &model[&format!("products.0.symmetric_contractions.contractions.0.weights.{i}")]; // ~weight
+            let y__ = &model[&format!(
+                "products.{products_i}.symmetric_contractions.contractions.0.weights.{i}"
+            )]; // ~weight
             println!("weight"); // [128, num_a, num_model_atoms]
 
             let z__ = &y; // [num_model_atoms, num_config_atoms]
@@ -739,10 +751,6 @@ fn calculate_product(
         &node_feats,
     )?;
     let result = result.add(&sc, engine)?;
-
-    println!("result");
-    result.print()?;
-    // expected result!
 
     Ok(result)
 }
