@@ -646,13 +646,17 @@ fn calculate_product(
         // ==== 2026-12-15 ====
 
         // contract_weights; .code again
-        {
-            let i = 0;
 
+        // TODO: it's hardcoded here; 2 is at least for MACE-MP-0a-small.
+        // I've not checked the other models yet and the number may or may not vary.
+        let loop_times = 2;
+
+        for i in 0..loop_times {
             let x__ = &model[&format!(
                 "products.0.symmetric_contractions.contractions.0.U_matrix_{}",
                 correlation - i - 1
-            )]; // 3D [num_a, 16, 16] (colmaj)
+            )]; // 3D [num_a, 16, 16] for i==0 (colmaj)
+            // 2D [num_a, 16] for i==1
 
             x__.print()?;
 
@@ -664,22 +668,44 @@ fn calculate_product(
 
             // weight.print()?; // [128, num_a, num_model_atoms] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
 
-            let tensordot = [&z__, &y__].einsum("mc,αam->αac", engine)?;
-            let tensordot_1 = [&tensordot, &x__].einsum("αac,aβγ->βγαc", engine)?;
-            let c_tensor = tensordot_1;
+            let c_tensor = match i {
+                0 => {
+                    let tensordot = [&z__, &y__].einsum("mc,αam->αac", engine)?;
+                    let tensordot_1 = [&tensordot, &x__].einsum("αac,aβγ->βγαc", engine)?;
+                    tensordot_1
+                }
+                1 => {
+                    let tensordot = [&z__, &y__].einsum("mc,αam->αac", engine)?;
+                    let tensordot_1 = [&tensordot, &x__].einsum("αac,aβ->βαc", engine)?;
+                    tensordot_1
+                }
+                _ => panic!("not expected that"),
+            };
 
             println!("c_tensor");
-            c_tensor.print()?; // 16*16*128*num_config_atoms diagonal dense tensor? does it worth it in perspective of memory space?
+            c_tensor.print()?;
 
             let c_tensor = c_tensor.add(&out, engine)?;
             println!("c_tensor");
-            c_tensor.print()?; // it worthes because eventually it's added to `out`
+            c_tensor.print()?;
 
-            // print(contract_features.code)
-            // It's just an einsum
-            out = [&x, &c_tensor].einsum("cba,cdba->dba", engine)?;
-            println!("out");
-            out.print()?;
+            match i {
+                0 => {
+                    // print(contract_features.code)
+                    // It's just an einsum
+                    out = [&x, &c_tensor].einsum("cba,cdba->dba", engine)?;
+                    println!("out");
+                    out.print()?;
+                }
+                1 => {
+                    // print(contract_features.code)
+                    // It's just an einsum again
+                    out = [&x, &c_tensor].einsum("cba,cba->ba", engine)?;
+                    println!("out");
+                    out.print()?;
+                }
+                _ => panic!("not expected that"),
+            }
 
             // correct up to here
         }
