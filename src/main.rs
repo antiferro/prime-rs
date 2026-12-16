@@ -23,6 +23,7 @@ use xyz::read_xyz_file;
 const MAGIC_9369: f64 = 9.369_146_112_448_268e-3;
 const MAGIC_8838: f64 = 8.838_834_764_831_845e-2;
 const MAGIC_1059: f64 = 1.059_997_880_006_36e-1;
+const MAGIC_2500: f64 = 2.5e-1;
 
 // I obtained it by modifying the Python o3nn code
 // 1. Go to e3nn/e3nn/math/_normalize_activation.py
@@ -602,8 +603,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let tensordot =
                 [&x, &model_.readouts_1_linear_2_weight].einsum("βα,β->α", &mut engine)?;
 
-            let magic_number = 0.25; // looks less complex magick number TODO
-            let mul = tensordot.scale_real(magic_number, &mut engine)?;
+            let mul = tensordot.scale_real(MAGIC_2500, &mut engine)?;
 
             // ok
 
