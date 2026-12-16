@@ -630,7 +630,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         // NonLinearReadoutBlock
         // linear_1 -> non_linearity -> linear_2
-        // The `gate` is probably silu
         // linear_1 and linear_2 are (again) o3.Linear => print(self._compiled_main.code)
 
         let a = {
@@ -649,9 +648,25 @@ fn main() -> Result<(), Box<dyn Error>> {
             result
         };
 
-        let x = a.silu(&mut engine)?;
-        x.print()?;
-        // It was not silu
+        // `self.non_linearity` is a result of `mace.tools.compile.simplify_if_compile` function.
+        // `mace.tools.compile.simplify_if_compile` was just a decorator.
+        // It decorates `e3nn.nn.Activation`, which is defined in e3nn/nn/_activation.
+        let x = {
+            let features = &a;
+
+            // `features.narrow(dim, index, mul)` does nothing, at least
+            // for the setup I'm testing (CH3OCOOCH3 & mace-mp-0a-small)
+
+            // `act` is `normalize2mom` at least for the setup I'm testing
+            // read comment after "==== 2026-12-04 ===="
+            let cst = 1.6791767923989418f64;
+
+            let x = a.silu(&mut engine)?.scale_real(cst, &mut engine)?;
+            x.print()?;
+            // ok
+
+            x
+        };
     }
 
     Ok(())
