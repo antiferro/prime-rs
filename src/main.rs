@@ -64,75 +64,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     // as I found the field
     // is actually needed for the computation.
 
-    // To explore a pickled MACE code by putting print-breakpoints
-    // Add this on `get_model_output` on `mace/cli/eval_configs.py`.
-    //
-    // ```
-    // from mace.modules.models import ScaleShiftMACE
-    // print(f"\x1b[31m{isinstance(model, ScaleShiftMACE)}\x1b[39m")
-    //
-    // from copy import deepcopy
-    // copied_model = deepcopy(model)
-    // print(f"\x1b[31m{isinstance(copied_model, ScaleShiftMACE)}\x1b[39m")
-    //
-    // from functools import partial
-    // copied_model.forward = partial(ScaleShiftMACE.forward, copied_model)
-    // print(f"\x1b[31m{isinstance(copied_model, ScaleShiftMACE)}\x1b[39m")
-    //
-    // original_result = model(batch, **forward_args)
-    // print(f"\x1b[32m{original_result}\x1b[39m")
-    //
-    // copied_result = copied_model(batch, **forward_args)
-    // print(f"\x1b[33m{copied_result}\x1b[39m")
-    // return original_result
-    // ```
-    //
-    // UPDATE 2026-11-27:
-    // It turns out I don't need the snippet above.
-    // Instead, just edit `ScaleShiftMACE` source in mace/modules/models.py.
+    // To explore a pickled MACE code by putting print-breakpoints,
+    // just edit `ScaleShiftMACE` source in mace/modules/models.py.
     // When the .model is unpickled, the edit on `ScaleShiftMACE` is catched as I wanted.
 
     // In the reference implementation (original PyTorch version),
-    // `prepare_graph` returns tensors named the follows.
+    // `prepare_graph` returns tensors.
     // I guess not all of them are needed for every configuration.
     // I'll implement them when I found that they are needed.
-    // - atomic_numbers
-    // - batch
-    // - cell
-    // - charges
-    // - charges_weight
-    // - density_coefficients
-    // - dipole
-    // - dipole_weight
-    // - edge_index
-    // - elec_temp
-    // - energy
-    // - energy_weight
-    // - external_field
-    // - fermi_level
-    // - forces
-    // - forces_weight
-    // - head
-    // - magforces
-    // - magforces_weight
-    // - magmom
-    // - node_attrs
-    // - pbc
-    // - polarizability
-    // - polarizability_weight
-    // - positions
-    // - ptr
-    // - rcell
-    // - shifts
-    // - stress
-    // - stress_weight
-    // - total_charge
-    // - total_spin
-    // - unit_shifts
-    // - virials
-    // - virials_weight
-    // - volume
-    // - weight
 
     let mut engine = CpuEngine::serial();
 
@@ -196,13 +135,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ==== 2026-11-27 ====
 
-    /*
-    let num_atoms_arange = Tensor::from_vec_col_major(
-        vec![num_config_atoms],
-        (0..num_config_atoms).map(|a| a as i64).collect(),
-    )?;
-    */
-
     // ---- Port `node_e0` ----
 
     // `ScaleShiftMACE` is decended from `MACE`.
@@ -260,7 +192,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     // 5. Repeat until I understand and port into my rust code what e3nn does.
 
     // The tensor calculation of `Linear` seems to be "compiled" (graphed) by _codegen_linear.
-    // Which makes my print-breakpoints method ineffective...
 
     // mace-mp-0a-small.model has the following tensors i found related to `node_embedding`.
     // - node_embedding.linear.output_mask
