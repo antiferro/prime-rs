@@ -567,7 +567,56 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         node_feats_list.push(node_feats);
     }
-    // correct up to here
+
+    // ==== 2026-12-16 ====
+
+    // ---- The readout layer ----
+
+    {
+        let mut node_es_list = {
+            let mut node_es_list = Vec::new();
+            let x = Tensor::zeros(DType::F64, vec![num_config_atoms])?;
+            node_es_list.push(x);
+            node_es_list
+        };
+
+        let i = 0usize; // ~feat_idx
+
+        let c = &node_feats_list[i];
+        println!("c");
+        c.print()?;
+
+        // let node_heads = Tensor::zeros(DType::F64, vec![num_config_atoms])?;
+        // It turns out `node_heads` is unused in the reference implementation.
+        // Perhaps it's required for the argument of `forward` because of
+        // class inheritance or something.
+
+        // `self.readouts` is an instance of `torch.nn.ModuleList`.
+        // It contains instances of `mace.modules.blocks.LinearReadoutBlock`.
+        // Their `forward` method have `mace.modules.wrapper_ops.Linear` modules (again).
+        // It's a wrapper for `o3.linear`.
+        // print(self._compiled_main.code)
+
+        // readout.1 has different set of torch modules;
+        if i == 0 {
+            let x = &c; // [128, num_config_atoms] ~features
+            let w = &model[&format!("readouts.0.linear.weight")]; // [128]
+
+            // .code returns tensors with shape-1 dimensions.
+            // I don't implement it here because it doesn't change the computation
+            // Read [*] below
+            let tensordot = [&x, &w].einsum("βα,β->α", &mut engine)?; // [num_config_atoms]
+
+            let magic_number = 0.088388347648318447;
+            let mul = tensordot.scale_real(magic_number, &mut engine)?; // [num_config_atoms]
+
+            // [*] Instead, I'll reshape the tensor to be a row vector here.
+            let result = mul.reshape(&[1, num_config_atoms], &mut engine)?;
+
+            result.print()?;
+            // ok
+        }
+    }
 
     Ok(())
 }
