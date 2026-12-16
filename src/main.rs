@@ -2,8 +2,6 @@ mod real_spherical_harmonics;
 mod xyz;
 
 use std::collections::HashMap;
-use std::io::Write;
-use std::iter::zip;
 
 use antiferro_pretty::Pretty;
 use std::error::Error;
@@ -25,7 +23,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The original mace code seems to calculate them in parallel.
     // For now, my engine only calculates the first molecule
     let molecule = {
-        let molecules = read_xyz_file(&args[1]);
+        let molecules = read_xyz_file(&configs_path);
         molecules[0].clone()
     };
 
@@ -179,10 +177,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ==== 2026-11-27 ====
 
+    /*
     let num_atoms_arange = Tensor::from_vec_col_major(
         vec![num_config_atoms],
         (0..num_config_atoms).map(|a| a as i64).collect(),
     )?;
+    */
 
     // ---- Port `node_e0` ----
 
@@ -210,7 +210,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // TODO: At least for the config I'm testing (CH3OCOOCH3), e0 is just a sum of
     // node_e0. I'm not sure at this point it holds for any cases.
 
-    let mut e0_accumulated = e0.duplicate()?;
+    let e0_accumulated = e0.duplicate()?;
 
     // ---- Port `node_feats = self.node_embeddig(data["node_attrs"])` ----
 
@@ -582,14 +582,15 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         {
             let x = &c; // [128, num_config_atoms] ~features
-            let w = &model[&format!("readouts.0.linear.weight")]; // [128]
+            let w = &model["readouts.0.linear.weight"]; // [128]
 
             // .code returns tensors with shape-1 dimensions.
             // I don't implement it here because it doesn't change the computation
             // Read [*] below
-            let tensordot = [&x, &w].einsum("βα,β->α", &mut engine)?; // [num_config_atoms]
+            let tensordot = [x, w].einsum("βα,β->α", &mut engine)?; // [num_config_atoms]
 
-            let magic_number = 0.088388347648318447;
+            // let magic_number = 0.088388347648318447; // This line causes clippy excessive_precision.
+            let magic_number = 0.088_388_347_648_318_45;
             let b = tensordot.scale_real(magic_number, &mut engine)?; // [num_config_atoms]
 
             /*
@@ -614,12 +615,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         let a = {
             let x = &c; // [128, num_config_atoms] ~features
-            let w = &model[&format!("readouts.1.linear_1.weight")]; // [2048]
+            let w = &model["readouts.1.linear_1.weight"]; // [2048]
             let w = w.reshape(&[16, 128], &mut engine)?; // ~reshape_3
 
-            let tensordot = [&x, &w].einsum("βα,γβ->γα", &mut engine)?; // [16, num_config_atoms]
+            let tensordot = [x, &w].einsum("βα,γβ->γα", &mut engine)?; // [16, num_config_atoms]
 
-            let magic_number = 0.088388347648318447;
+            // let magic_number = 0.088388347648318447; // This line causes clippy excessive_precision.
+            let magic_number = 0.088_388_347_648_318_45;
             let result = tensordot.scale_real(magic_number, &mut engine)?; // [16, num_config_atoms]
 
             // ok
@@ -631,7 +633,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // `mace.tools.compile.simplify_if_compile` was just a decorator.
         // It decorates `e3nn.nn.Activation`, which is defined in e3nn/nn/_activation.
         let x = {
-            let features = &a;
+            // let features = &a;
 
             // `features.narrow(dim, index, mul)` does nothing, at least
             // for the setup I'm testing (CH3OCOOCH3 & mace-mp-0a-small)
@@ -650,7 +652,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // print(self._compiled_main.code) again
         let b = {
             let x = &x;
-            let w = &model[&format!("readouts.1.linear_2.weight")]; // [16]
+            let w = &model["readouts.1.linear_2.weight"]; // [16]
 
             let tensordot = [&x, &w].einsum("βα,β->α", &mut engine)?;
 
@@ -676,6 +678,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }; // TODO my code is not good. there should be a better way. I should learn Rust more
 
     let node_feats_out = Tensor::concatenate(&node_feats_list, 0, &mut engine)?;
+    println!("node_feats_out");
+    node_feats_out.print()?;
     // ok
 
     let node_es_list = {
@@ -756,8 +760,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     // perhaps I can use tenferro ad?
 
     {
-        let energy = &inter_e;
-        let positions = &positions;
+        let _energy = &inter_e;
+        let _positions = &positions;
 
         // This is the first time I use tenferro AD.
         //
@@ -844,10 +848,9 @@ fn calculate_product(
             // ~z = y__ or w__ or z__
             // ~y = y__ or w__ or z__
 
-            let tensordot = [&z__, &y__].einsum("mc,αβm->αβc", engine)?;
-            let einsum = [&tensordot, &w__].einsum("bda,cba->cbda", engine)?;
-            let tensordot_1 = [&einsum, &x__].einsum("adbc,baζη->ζηdc", engine)?;
-            tensordot_1
+            let tensordot = [z__, y__].einsum("mc,αβm->αβc", engine)?;
+            let einsum = [&tensordot, w__].einsum("bda,cba->cbda", engine)?;
+            [&einsum, x__].einsum("adbc,baζη->ζηdc", engine)? // ~tensordot_1
         };
         // result matches up to here
 
@@ -876,14 +879,12 @@ fn calculate_product(
 
             let c_tensor = match i {
                 0 => {
-                    let tensordot = [&z__, &y__].einsum("mc,αam->αac", engine)?;
-                    let tensordot_1 = [&tensordot, &x__].einsum("αac,aβγ->βγαc", engine)?;
-                    tensordot_1
+                    let tensordot = [z__, y__].einsum("mc,αam->αac", engine)?;
+                    [&tensordot, x__].einsum("αac,aβγ->βγαc", engine)? // ~tensordot_1
                 }
                 1 => {
-                    let tensordot = [&z__, &y__].einsum("mc,αam->αac", engine)?;
-                    let tensordot_1 = [&tensordot, &x__].einsum("αac,aβ->βαc", engine)?;
-                    tensordot_1
+                    let tensordot = [z__, y__].einsum("mc,αam->αac", engine)?;
+                    [&tensordot, x__].einsum("αac,aβ->βαc", engine)? // ~tensordot_1
                 }
                 _ => panic!("not expected that"),
             };
@@ -894,12 +895,12 @@ fn calculate_product(
                 0 => {
                     // print(contract_features.code)
                     // It's just an einsum
-                    out = [&x, &c_tensor].einsum("cba,cdba->dba", engine)?;
+                    out = [x, &c_tensor].einsum("cba,cdba->dba", engine)?;
                 }
                 1 => {
                     // print(contract_features.code)
                     // It's just an einsum again
-                    out = [&x, &c_tensor].einsum("cba,cba->ba", engine)?;
+                    out = [x, &c_tensor].einsum("cba,cba->ba", engine)?;
                 }
                 _ => panic!("not expected that"),
             }
@@ -939,7 +940,8 @@ fn calculate_product_common(
     let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
 
     // Another magic number
-    let a = node_feats.scale_real(0.088388347648318447, engine)?; // [num_nodes, num_config_atoms]
+    // let a = node_feats.scale_real(0.088388347648318447, engine)?; // [num_nodes, num_config_atoms] // This line causes clippy excessive_precision.
+    let a = node_feats.scale_real(0.088_388_347_648_318_45, engine)?; // [num_nodes, num_config_atoms]
 
     let a = [&a, &weight].einsum("nc,fn->fc", engine)?; // [num_fnodes, num_config_atoms]
 
@@ -947,6 +949,7 @@ fn calculate_product_common(
     Ok((a, num_fnodes))
 }
 
+#[allow(clippy::too_many_arguments)] // TODO
 fn calculate_interaction(
     i: usize,
     model: &HashMap<String, Tensor>,
@@ -1008,10 +1011,11 @@ fn calculate_interaction(
         w.print()?;
         */
 
-        let some_magic_number_from_reference_implementation = 0.0093691461124482678; // TODO
+        // let some_magic_number_from_reference_implementation = 0.0093691461124482678; // TODO // This line causes clippy excessive_precision.
+        let some_magic_number_from_reference_implementation = 0.009_369_146_112_448_268; // TODO
         let mul = x2.scale_real(some_magic_number_from_reference_implementation, engine)?;
 
-        let z = [&mul, &x1].einsum("bc,ac->abc", engine)?; // ~einsum_1
+        let z = [&mul, x1].einsum("bc,ac->abc", engine)?; // ~einsum_1
         let z = [&z, &w_].einsum("ψφα,βφψ->βα", engine)?; // [128, num_config_atoms] ~ tensordot
         z
     };
@@ -1024,7 +1028,7 @@ fn calculate_interaction(
         &model[&format!("interactions.{i}.linear_up.weight")],
         num_nodes,
         engine,
-        &node_feats,
+        node_feats,
     )?;
 
     // ==== 2026-12-03 ====
@@ -1081,7 +1085,7 @@ fn calculate_interaction(
     let cst = 1.6791767923989418f64;
 
     // edge_feats [num_basis, num_edges]
-    let x = [&edge_feats, &w0].einsum("be,αb->αe", engine)?;
+    let x = [edge_feats, &w0].einsum("be,αb->αe", engine)?;
     let x = x.silu(engine)?.scale_real(cst, engine)?;
     let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
     let x = x.silu(engine)?.scale_real(cst, engine)?;
@@ -1135,7 +1139,7 @@ fn calculate_interaction(
                 engine,
             )?; // [num_fnodes, 1]
 
-            colmaj.extend_from_slice(&b.as_slice::<f64>()?);
+            colmaj.extend_from_slice(b.as_slice::<f64>()?);
         }
 
         Tensor::from_vec_col_major(vec![num_fnodes, num_edges], colmaj)? // [num_fnodes(128), num_edges(130)]
@@ -1200,7 +1204,7 @@ fn calculate_interaction(
         // [1, 130]
         // ~ getitem_5 [1, 130]
         // ~ reshape_10 [1, 130]
-        let a0_ = a0.reshape(&[1, 1, num_edges], engine)?;
+        // let a0_ = a0.reshape(&[1, 1, num_edges], engine)?;
         // ~ reshape_4 [1, 1, 130]
 
         let a1 = x2.slice(
@@ -1314,20 +1318,20 @@ fn calculate_interaction(
         // but pyTorch is rowmajor
         // so I should flip the einsum order!
 
-        let c0 = &[&x1, &b0_].einsum("ac,bac->bac", engine)?;
-        let c0 = &[&c0, &a0].einsum("bac,bc->ac", engine)?;
+        let c0 = [&x1, &b0_].einsum("ac,bac->bac", engine)?;
+        let c0 = [&c0, &a0].einsum("bac,bc->ac", engine)?;
         let c0 = c0.reshape(&[128, num_edges], engine)?; // ~reshape_11
 
-        let c1 = &[&x1, &b1_].einsum("ac,bac->bac", engine)?;
-        let c1 = &[&c1, &a1_].einsum("cbd,acd->abd", engine)?;
+        let c1 = [&x1, &b1_].einsum("ac,bac->bac", engine)?;
+        let c1 = [&c1, &a1_].einsum("cbd,acd->abd", engine)?;
         let c1 = c1.reshape(&[384, num_edges], engine)?; // ~reshape_14
 
-        let c2 = &[&x1, &b2_].einsum("ac,bac->bac", engine)?;
-        let c2 = &[&c2, &a2_].einsum("cbd,acd->abd", engine)?;
+        let c2 = [&x1, &b2_].einsum("ac,bac->bac", engine)?;
+        let c2 = [&c2, &a2_].einsum("cbd,acd->abd", engine)?;
         let c2 = c2.reshape(&[640, num_edges], engine)?; // ~reshape_17
 
-        let c3 = &[&x1, &b3_].einsum("ac,bac->bac", engine)?;
-        let c3 = &[&c3, &a3_].einsum("cbd,acd->abd", engine)?;
+        let c3 = [&x1, &b3_].einsum("ac,bac->bac", engine)?;
+        let c3 = [&c3, &a3_].einsum("cbd,acd->abd", engine)?;
         let c3 = c3.reshape(&[896, num_edges], engine)?; // ~reshape_20
 
         Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [2048, num_edges]
@@ -1489,7 +1493,8 @@ fn calculate_interaction(
 
         // =-=-=-=-=-=-=
 
-        let another_magic_number_again = 0.088388347648318447;
+        // let another_magic_number_again = 0.088388347648318447; // This line causes clippy excessive_precision.
+        let another_magic_number_again = 0.088_388_347_648_318_45;
 
         let a0 = a0.scale_real(another_magic_number_again, engine)?;
         let a1 = a1.scale_real(another_magic_number_again, engine)?;
@@ -1536,14 +1541,14 @@ fn calculate_interaction(
         let a0 = message.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![1 * 128, num_config_atoms],
+                limits: vec![128, num_config_atoms],
                 strides: vec![1, 1],
             },
             engine,
         )?;
         let a1 = message.slice(
             SliceConfig {
-                starts: vec![1 * 128, 0],
+                starts: vec![128, 0],
                 limits: vec![4 * 128, num_config_atoms],
                 strides: vec![1, 1],
             },
