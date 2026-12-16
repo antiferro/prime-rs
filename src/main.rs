@@ -986,7 +986,7 @@ fn calculate_interaction(
 
         let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k_, num_i]
 
-        [&a, &weight].einsum("ki,Kk->Ki", engine)? // [num_k_, num_i]
+        [&weight, &a].einsum("Kk,ki->Ki", engine)? // [num_k_, num_i]
     };
 
     // ==== 2026-12-03 ====
@@ -1034,13 +1034,13 @@ fn calculate_interaction(
     // ==== 2026-12-04 ====
 
     // edge_feats [num_n, num_e]
-    let x = [edge_feats, &w0].einsum("ne,βn->βe", engine)?;
+    let x = [&w0, edge_feats].einsum("βn,ne->βe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
+    let x = [&w1, &x].einsum("βα,αe->βe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let x = [&x, &w2].einsum("αe,βα->βe", engine)?;
+    let x = [&w2, &x].einsum("βα,αe->βe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let tp_weights = [&x, &w3].einsum("αe,βα->βe", engine)?; // [num_k_ * 4, num_e]; R in the paper
+    let tp_weights = [&w3, &x].einsum("βα,αe->βe", engine)?; // [num_k_ * 4, num_e]; R in the paper
     // correct up to here now.
 
     // ---- Port `mji` ----
@@ -1379,10 +1379,10 @@ fn calculate_interaction(
         // ```
 
         // But I'm computing in colmaj!
-        let x0 = [&a0, &b0].einsum("mki,Kk->mKi", engine)?; // [1, num_k_, num_i]
-        let x1 = [&a1, &b1].einsum("mki,Kk->mKi", engine)?; // [3, num_k_, num_i]
-        let x2 = [&a2, &b2].einsum("mki,Kk->mKi", engine)?; // [5, num_k_, num_i]
-        let x3 = [&a3, &b3].einsum("mki,Kk->mKi", engine)?; // [7, num_k_, num_i]
+        let x0 = [&b0, &a0].einsum("Kk,mki->mKi", engine)?; // [1, num_k_, num_i]
+        let x1 = [&b1, &a1].einsum("Kk,mki->mKi", engine)?; // [3, num_k_, num_i]
+        let x2 = [&b2, &a2].einsum("Kk,mki->mKi", engine)?; // [5, num_k_, num_i]
+        let x3 = [&b3, &a3].einsum("Kk,mki->mKi", engine)?; // [7, num_k_, num_i]
 
         // TODO: By the way, where is η?
 
