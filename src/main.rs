@@ -525,12 +525,15 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let num_interactions = *model["num_interactions"].get::<i64>(&[])? as usize;
     let mut node_feats_list = Vec::new();
+
+    let mut node_feats_ = node_feats;
+
     for i in 0..num_interactions {
         println!("\x1b[92minteraction {i}\x1b[39m");
         let (node_feats, sc) = calculate_interaction(
             i,
             &model,
-            &node_feats,
+            &node_feats_,
             &mut engine,
             num_nodes,
             &edge_feats,
@@ -542,9 +545,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             num_model_atoms,
         )?;
 
-        println!("node_feats");
+        println!("i={i} node_feats #1");
         node_feats.print()?;
-        println!("sc");
+        println!("i={i} sc");
         sc.print()?;
 
         let node_feats = calculate_product(
@@ -557,18 +560,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             &sc,
         )?;
 
-        println!("\x1b[91m");
-        println!("node_feats");
+        println!("i={i} node_feats #2");
         node_feats.print()?;
-        println!("\x1b[39m");
+
+        node_feats_ = node_feats.duplicate()?; // TODO it's just a workaround
 
         node_feats_list.push(node_feats);
-
-        // correct if i==0
     }
-
-    println!("node_feats_list[1]");
-    node_feats_list[1].print()?; // UNEXPECTED result. TODO
+    // correct up to here
 
     Ok(())
 }
@@ -624,18 +623,6 @@ fn calculate_product(
                 y,
             ); // confusing!
 
-            println!("x__");
-            x__.print()?; // 4D [23, 16, 16, 16] (colmaj)
-
-            println!("y__");
-            y__.print()?; // 3D [128 'α', 23 'β', num_model_atoms] what's 23?
-
-            println!("w__");
-            w__.print()?; // 3D [16, 128, num_config_atoms]
-
-            println!("z__");
-            z__.print()?; // 2D [num_model_atoms, num_config_atoms]
-
             // pseudo (colmaj)
             // tensordot = [z, y].einsum("mc,αβm->αβc") [128, 23, num_config_atoms]
             // einsum = [tensordot, w].einsum("bda,cba->cbda")
@@ -661,8 +648,6 @@ fn calculate_product(
             let tensordot_1 = [&einsum, &x__].einsum("adbc,baζη->ζηdc", engine)?;
             tensordot_1
         };
-        println!("out");
-        out.print()?;
         // result matches up to here
 
         // ==== 2026-12-15 ====
@@ -680,12 +665,9 @@ fn calculate_product(
             )]; // 3D [num_a, 16, 16] for i==0 (colmaj)
             // 2D [num_a, 16] for i==1
 
-            x__.print()?;
-
             let y__ = &model[&format!(
                 "products.{products_i}.symmetric_contractions.contractions.0.weights.{i}"
             )]; // ~weight
-            println!("weight"); // [128, num_a, num_model_atoms]
 
             let z__ = &y; // [num_model_atoms, num_config_atoms]
 
@@ -705,27 +687,18 @@ fn calculate_product(
                 _ => panic!("not expected that"),
             };
 
-            println!("c_tensor");
-            c_tensor.print()?;
-
             let c_tensor = c_tensor.add(&out, engine)?;
-            println!("c_tensor");
-            c_tensor.print()?;
 
             match i {
                 0 => {
                     // print(contract_features.code)
                     // It's just an einsum
                     out = [&x, &c_tensor].einsum("cba,cdba->dba", engine)?;
-                    println!("out");
-                    out.print()?;
                 }
                 1 => {
                     // print(contract_features.code)
                     // It's just an einsum again
                     out = [&x, &c_tensor].einsum("cba,cba->ba", engine)?;
-                    println!("out");
-                    out.print()?;
                 }
                 _ => panic!("not expected that"),
             }
@@ -796,8 +769,6 @@ fn calculate_interaction(
     // I haven't written code for `sc`
     // 2026-12-13
 
-    print!("\x1b[91m");
-
     // `sc` is the result tensor of `self.skip_tp`.
     // `self.skip_tp` is an instance of `mace.modules.wrapper_ops.FullyConnectedTensorProduct`.
     // `mace.modules.wrapper_ops.FullyConnectedTensorProduct` is an wrapper around `e3nn.o3.FullyConnectedTensorProduct`
@@ -843,11 +814,6 @@ fn calculate_interaction(
         let z = [&z, &w_].einsum("ψφα,βφψ->βα", engine)?; // [128, num_config_atoms] ~ tensordot
         z
     };
-    println!("sc");
-    sc.print()?;
-
-    print!("\x1b[39m");
-    std::io::stdout().flush()?;
 
     // /-/-/-/-/-/-/-/-/-/-/
 
@@ -859,8 +825,6 @@ fn calculate_interaction(
         engine,
         &node_feats,
     )?;
-    println!("node_feats");
-    node_feats.print()?;
 
     // ==== 2026-12-03 ====
 
@@ -923,8 +887,6 @@ fn calculate_interaction(
     let x = [&x, &w2].einsum("βe,γβ->γe", engine)?;
     let x = x.silu(engine)?.scale_real(cst, engine)?;
     let tp_weights = [&x, &w3].einsum("γe,δγ->δe", engine)?; // [num_δ, num_e]
-    println!("tp_weights");
-    tp_weights.print()?;
     // correct up to here now.
 
     // ---- Port `mji` ----
@@ -977,10 +939,6 @@ fn calculate_interaction(
 
         Tensor::from_vec_col_major(vec![num_fnodes, num_edges], colmaj)? // [num_fnodes(128), num_edges(130)]
     };
-    print!("\x1b[92m");
-    x.print()?;
-    print!("\x1b[39m");
-    std::io::stdout().flush()?;
 
     // put `print(self._compiled_main_left_right.code) in `forward`
 
@@ -1004,8 +962,7 @@ fn calculate_interaction(
         // by extracting the Pytorch graph calculation
         // with `self._compiled_main_left_right.code`.
 
-        println!("x1");
-        x1.print()?;
+        // x1.print()?;
         // [128, 130]
         // ~ broadcast_to [128, 130]
         // ~ reshape [128, 130]
@@ -1015,14 +972,12 @@ fn calculate_interaction(
         // ~ reshape_16 [128, 130]
         // ~ reshape_19 [128, 130]
 
-        println!("x2");
-        x2.print()?;
+        // x2.print()?;
         // [16, 130]
         // ~ broadcast_to_1 [16, 130]
         // ~ reshape_1 [16, 130]
 
-        println!("w");
-        w.print()?;
+        // w.print()?;
         // [512, 130]
         // ~ broatcast_to_2 [512, 130]
         // ~ reshape_2 [512, 130]
@@ -1176,8 +1131,6 @@ fn calculate_interaction(
 
         Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [2048, num_edges]
     };
-    println!("mji");
-    mji.print()?;
     // Finally I have mji
 
     // ==== 2026-11-11 ====
@@ -1233,8 +1186,6 @@ fn calculate_interaction(
         }
         Tensor::from_vec_col_major(vec![2048, num_config_atoms], colmaj)?
     };
-    println!("message");
-    message.print()?;
     // success!
     // my triple for loops is not elegant though TODO
 
@@ -1376,7 +1327,6 @@ fn calculate_interaction(
         // NEXT: port `reshape_irreps`
         y
     };
-    message.print()?;
 
     // ==== 2026-12-13 ====
 
@@ -1422,7 +1372,6 @@ fn calculate_interaction(
 
         Tensor::concatenate(&[&a0, &a1, &a2, &a3], 0, engine)?
     };
-    result.print()?;
 
     Ok((result, sc))
 }
