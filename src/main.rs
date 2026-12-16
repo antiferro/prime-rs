@@ -730,6 +730,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         x
     };
 
+    // ---- port node_inter_es ----
+
+    // node_inter_es is a result of `self.scale_shift`.
+    // `self.scale_shift` is an instance of `mace.modules.blocks.ScaleShiftBlock`.
+
+    // `self.scale` and `self.shift` are just 0D tensors (scalars).
+    // at least for the setup I'm testing,
+    // `node_heads` (`head` as the arguments of `ScaleShiftBlock.forward`)
+    // is just a zero-vector with shape [num_config_atoms].
+    // so `self.scale[head]` is effectively just broadcasting the
+    // values of `scale` and `shift` to the shape [num_config_atoms]
+    // Other models have different situation. I havent tested other models than mace-mp-0a-small at this point
+
+    // effectively it's linear transformation
+    let node_inter_es = model["scale_shift.scale"]
+        .mul(&node_inter_es, &mut engine)?
+        .add(&model["scale_shift.shift"], &mut engine)?;
+    node_inter_es.print()?;
+    // ok
+
     Ok(())
 }
 
