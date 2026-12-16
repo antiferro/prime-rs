@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let model = safetenferro::load_safetensors_permuted(model_path)?;
 
+    /*
     print!("\x1b[91m");
     for (name, tensor) in &model {
         println!("{name}");
@@ -38,6 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     print!("\x1b[39m");
     std::io::stdout().flush()?;
+    */
 
     // `data.AtomicData.from_config` from the official Python implementation mace
     // It returns an instance of AtomicData with a lot of fields (35)!
@@ -150,8 +152,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         Tensor::from_vec_col_major(vec![num_config_atoms], colmaj)?
     }; // [num_config_atoms]
-    println!("config_atomic_numbers");
-    config_atomic_numbers.print()?;
 
     // The atomic numbers the model supports.
     // If it only supports H, C, N, and O, then it'd be: [1, 6, 7, 8].
@@ -176,8 +176,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         Tensor::from_vec_col_major(vec![num_model_atoms, num_config_atoms], colmaj)?
     }; // [num_model_atoms, num_config_atoms]
-    println!("node_attrs");
-    node_attrs.print()?;
 
     // ==== 2026-11-27 ====
 
@@ -185,8 +183,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         vec![num_config_atoms],
         (0..num_config_atoms).map(|a| a as i64).collect(),
     )?;
-    println!("num_atoms_arange");
-    num_atoms_arange.print()?;
 
     // ---- Port `node_e0` ----
 
@@ -201,8 +197,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     // model["atomic_energies_fn.atomic_energies"] [num_model_atoms]
     let node_e0 = [&model["atomic_energies_fn.atomic_energies"], &node_attrs]
         .einsum("m,mc->c", &mut engine)?; // [num_config_atoms]
-    println!("node_e0");
-    node_e0.print()?;
 
     // TODO: Consider using tenferro's `scatter` etc.
     // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.
@@ -212,8 +206,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     // `scatter_sum` is defined in `mace/tools/scatter`.
 
     let e0 = [&node_e0].einsum("c->", &mut engine)?;
-    println!("e0");
-    e0.print()?;
 
     // TODO: At least for the config I'm testing (CH3OCOOCH3), e0 is just a sum of
     // node_e0. I'm not sure at this point it holds for any cases.
@@ -354,8 +346,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         // The calculation was simple than I expected
         (a, num_nodes)
     };
-    println!("node_feats");
-    node_feats.print()?;
 
     // ---- Port edge_attrs ----
 
@@ -427,16 +417,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     // [num_edges, 2]
-    println!("edge_index");
-    edge_index.print()?;
+    // edge_index.print()?;
 
     // [1, num_edges]
-    println!("lengths");
-    lengths.print()?;
+    // lengths.print()?;
 
     // [3, num_edges]
-    println!("vectors");
-    vectors.print()?;
+    // vectors.print()?;
 
     // The reference implemantation (pytorch mace) with mace-mp-0a-small.model
     // returns edge_attrs (Ylm) up to Y3m (16 values; num_y := 16)
@@ -474,8 +461,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Tensor::from_vec_col_major(vec![num_y, num_edges], colmaj_sci)?
     }; // [num_y, num_edges]
-    println!("edge_attrs");
-    edge_attrs.print()?;
 
     // ---- port edge_feats ----
 
@@ -528,8 +513,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         radial.mul(&fcut, &mut engine)?
     }; // [num_basis, num_edges]
-    println!("edge_features");
-    edge_feats.print()?;
 
     // ---- Port 'Interaction' and 'Product' ----
 
@@ -539,7 +522,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut node_feats_ = node_feats;
 
     for i in 0..num_interactions {
-        println!("\x1b[92minteraction {i}\x1b[39m");
         let (node_feats, sc) = calculate_interaction(
             i,
             &model,
@@ -555,11 +537,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             num_model_atoms,
         )?;
 
-        println!("i={i} node_feats #1");
-        node_feats.print()?;
-        println!("i={i} sc");
-        sc.print()?;
-
         let node_feats = calculate_product(
             &node_feats,
             &node_attrs,
@@ -569,9 +546,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             i,
             &sc,
         )?;
-
-        println!("i={i} node_feats #2");
-        node_feats.print()?;
 
         node_feats_ = node_feats.duplicate()?; // TODO it's just a workaround
 
@@ -593,8 +567,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         let i = 0usize; // ~feat_idx
 
         let c = &node_feats_list[i];
-        println!("c");
-        c.print()?;
 
         // let node_heads = Tensor::zeros(DType::F64, vec![num_config_atoms])?;
         // It turns out `node_heads` is unused in the reference implementation.
@@ -635,8 +607,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         let i = 1usize; // ~feat_idx
 
         let c = &node_feats_list[i];
-        println!("i=1 c");
-        c.print()?;
 
         // NonLinearReadoutBlock
         // linear_1 -> non_linearity -> linear_2
@@ -652,7 +622,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             let magic_number = 0.088388347648318447;
             let result = tensordot.scale_real(magic_number, &mut engine)?; // [16, num_config_atoms]
 
-            result.print()?;
             // ok
 
             result
@@ -672,7 +641,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             let cst = 1.6791767923989418f64;
 
             let x = a.silu(&mut engine)?.scale_real(cst, &mut engine)?;
-            x.print()?;
             // ok
 
             x
@@ -689,7 +657,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             let magic_number = 0.25; // looks less complex magick number TODO
             let mul = tensordot.scale_real(magic_number, &mut engine)?;
 
-            mul.print()?;
             // ok
 
             mul
@@ -709,8 +676,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     }; // TODO my code is not good. there should be a better way. I should learn Rust more
 
     let node_feats_out = Tensor::concatenate(&node_feats_list, 0, &mut engine)?;
-    println!("node_feats_out");
-    node_feats_out.print()?;
     // ok
 
     let node_es_list = {
@@ -734,7 +699,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         let x = Tensor::concatenate(&node_es_list, 1, &mut engine)?; // stack
 
         let x = x.reduce_sum(Some(&[1isize]), &mut engine)?;
-        x.print()?;
         // ok
         //
         x
@@ -757,20 +721,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     let node_inter_es = model["scale_shift.scale"]
         .mul(&node_inter_es, &mut engine)?
         .add(&model["scale_shift.shift"], &mut engine)?;
-    node_inter_es.print()?;
     // ok
 
     // ----
 
     let inter_e = node_inter_es.reduce_sum(None, &mut engine)?;
+    println!("inter_e");
     inter_e.print()?;
     // ok
 
     let total_energy = e0_accumulated.add(&inter_e, &mut engine)?;
+    println!("total_energy");
     total_energy.print()?;
     // ok
 
     let node_energy = node_e0.add(&node_inter_es, &mut engine)?;
+    println!("node_eneregy");
     node_energy.print()?;
     // ok
 
