@@ -90,7 +90,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // I'll port `node_e0`.
     // Needed tensors: `data["node_attrs"]`, `ctx.num_atoms_arange`, and `ctx.node_heads`.
 
-    let num_config_atoms = molecule.atoms.len();
+    let num_i = molecule.atoms.len(); // N_atoms in the paper
 
     let positions = {
         let mut colmaj = Vec::new();
@@ -99,7 +99,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             colmaj.push(atom.y);
             colmaj.push(atom.z);
         }
-        Tensor::from_vec_col_major(vec![3, num_config_atoms], colmaj)?
+        Tensor::from_vec_col_major(vec![3, num_i], colmaj)?
     };
 
     let config_atomic_numbers = {
@@ -118,8 +118,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             colmaj.push(atomic_number);
         }
 
-        Tensor::from_vec_col_major(vec![num_config_atoms], colmaj)?
-    }; // [num_config_atoms]
+        Tensor::from_vec_col_major(vec![num_i], colmaj)?
+    }; // [num_i]
 
     let node_attrs = {
         // TODO: Consider using tenferro `scatter`.
@@ -136,8 +136,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
 
-        Tensor::from_vec_col_major(vec![model.num_k, num_config_atoms], colmaj)?
-    }; // [num_k, num_config_atoms]
+        Tensor::from_vec_col_major(vec![model.num_k, num_i], colmaj)?
+    }; // [num_k, num_i]
 
     // ==== 2026-11-27 ====
 
@@ -147,11 +147,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // `self.atomic_energies_fn` is assigned a value `AtomicEnergiesBlock(atomic_energies)` in `MACE.__init__`.
     // `atomic_energies` is inside the .model. It's named `atomic_energies_fn.atomic_energies`.
     // `AtomicEnergiesBlock` is defined in `mace/modules/blocks.py`.
-    // The configuration I'm testing now (CH3OCOOCH3) gives a zero-vector with shape [num_config_atoms] for `node_heads`,
+    // The configuration I'm testing now (CH3OCOOCH3) gives a zero-vector with shape [num_i] for `node_heads`,
     // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
     // (actually a colvec becomes a rowvec in PyTorch).
 
-    let node_e0 = [model.atomic_energies, &node_attrs].einsum("m,mc->c", &mut engine)?; // [num_config_atoms]
+    let node_e0 = [model.atomic_energies, &node_attrs].einsum("m,mc->c", &mut engine)?; // [num_i]
 
     // TODO: Consider using tenferro's `scatter` etc.
     // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.
@@ -290,9 +290,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             .node_embedding_linear_weight
             .reshape(&[num_nodes, model.num_k], &mut engine)?; // [num_nodes, num_k]
 
-        let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_k, num_config_atoms]
+        let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_k, num_i]
 
-        let a = [&a, &weight].einsum("mc,nm->nc", &mut engine)?; // [num_nodes, num_config_atoms]
+        let a = [&a, &weight].einsum("mc,nm->nc", &mut engine)?; // [num_nodes, num_i]
 
         // The calculation was simple than I expected
         (a, num_nodes)
@@ -480,7 +480,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             &edge_index,
             num_edges,
             &edge_attrs,
-            num_config_atoms,
+            num_i,
             &node_attrs,
             interaction,
             &model,
@@ -507,7 +507,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let node_es_list = {
         let mut node_es_list = {
             let mut node_es_list = Vec::new();
-            let x = Tensor::zeros(DType::F64, vec![num_config_atoms])?;
+            let x = Tensor::zeros(DType::F64, vec![num_i])?;
             node_es_list.push(x);
             node_es_list
         };
@@ -529,14 +529,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         // print(self._compiled_main.code)
 
         {
-            let x = &c; // [128, num_config_atoms] ~features
+            let x = &c; // [128, num_i] ~features
 
             // .code returns tensors with shape-1 dimensions.
             // I don't implement it here because it doesn't change the computation
             // Read [*] below
-            let tensordot = [x, model.readouts_0_linear_weight].einsum("βα,β->α", &mut engine)?; // [num_config_atoms]
+            let tensordot = [x, model.readouts_0_linear_weight].einsum("βα,β->α", &mut engine)?; // [num_i]
 
-            let b = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [num_config_atoms]
+            let b = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [num_i]
 
             /*
             // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
@@ -559,14 +559,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         // linear_1 and linear_2 are (again) o3.Linear => print(self._compiled_main.code)
 
         let a = {
-            let x = &c; // [128, num_config_atoms] ~features
+            let x = &c; // [128, num_i] ~features
             let w = model
                 .readouts_1_linear_1_weight
                 .reshape(&[16, 128], &mut engine)?; // ~reshape_3
 
-            let tensordot = [x, &w].einsum("βα,γβ->γα", &mut engine)?; // [16, num_config_atoms]
+            let tensordot = [x, &w].einsum("βα,γβ->γα", &mut engine)?; // [16, num_i]
 
-            let result = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [16, num_config_atoms]
+            let result = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [16, num_i]
 
             // ok
 
@@ -627,8 +627,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let node_es_list = {
         let mut vec = Vec::new();
         for node_es in &node_es_list {
-            // node_es // [num_config_atoms]
-            let node_es = node_es.reshape(&[num_config_atoms, 1], &mut engine)?;
+            // node_es // [num_i]
+            let node_es = node_es.reshape(&[num_i, 1], &mut engine)?;
             vec.push(node_es);
         }
         vec
@@ -732,8 +732,8 @@ fn calculate_product(
     // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
 
     let node_feats = {
-        let x = &node_feats; // [16, 128, num_config_atoms]
-        let y = &node_attrs; // [num_k, num_config_atoms]
+        let x = &node_feats; // [16, 128, num_i]
+        let y = &node_attrs; // [num_k, num_i]
 
         /*
         println!("x");
@@ -759,7 +759,7 @@ fn calculate_product(
             ); // confusing!
 
             // pseudo (colmaj)
-            // tensordot = [z, y].einsum("mc,αβm->αβc") [128, 23, num_config_atoms]
+            // tensordot = [z, y].einsum("mc,αβm->αβc") [128, 23, num_i]
             // einsum = [tensordot, w].einsum("bda,cba->cbda")
             // tensordot_1 = [einsum, x].einsum("adbc,baζη->ζηdc")
 
@@ -802,7 +802,7 @@ fn calculate_product(
             )];
             */
 
-            let z__ = &y; // [num_k, num_config_atoms]
+            let z__ = &y; // [num_k, num_i]
 
             // weight.print()?; // [128, num_a, num_k] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
 
@@ -833,7 +833,7 @@ fn calculate_product(
             )];
             */
 
-            let z__ = &y; // [num_k, num_config_atoms]
+            let z__ = &y; // [num_k, num_i]
 
             // weight.print()?; // [128, num_a, num_k] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
 
@@ -884,9 +884,9 @@ fn calculate_product_common(
     let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
 
     // Another magic number
-    let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_nodes, num_config_atoms]
+    let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_nodes, num_i]
 
-    let a = [&a, &weight].einsum("nc,fn->fc", engine)?; // [num_fnodes, num_config_atoms]
+    let a = [&a, &weight].einsum("nc,fn->fc", engine)?; // [num_fnodes, num_i]
 
     // The calculation was simple than I expected
     Ok((a, num_fnodes))
@@ -901,7 +901,7 @@ fn calculate_interaction(
     edge_index: &Tensor,
     num_edges: usize,
     edge_attrs: &Tensor,
-    num_config_atoms: usize,
+    num_i: usize,
     node_attrs: &Tensor,
     interaction: &Interaction,
     model: &Model,
@@ -924,20 +924,20 @@ fn calculate_interaction(
     // compiled graph again.
 
     let sc = {
-        let x1 = node_feats; // [128, num_config_atoms]
+        let x1 = node_feats; // [128, num_i]
         // ~ broadcast_to
         // ~ reshape
         // ~ reshape_6
 
-        // let x1_ = x1.reshape(&[1, 128, num_config_atoms], engine); // useless
+        // let x1_ = x1.reshape(&[1, 128, num_i], engine); // useless
         // ~ reshape_3
 
-        let x2 = node_attrs; // [num_k(89), num_config_atoms]
+        let x2 = node_attrs; // [num_k, num_i]
         // ~ broadcast_to_1
         // ~ reshape_1
         // ~ reshape_7
 
-        // let x2_ = x2.reshape(&[1, 89, num_config_atoms], engine); // useless
+        // let x2_ = x2.reshape(&[1, num_k, num_i], engine); // useless
         // ~ reshape_4
 
         let w = interaction.skip_tp_weight; // [16384*num_k (1458176)]
@@ -956,7 +956,7 @@ fn calculate_interaction(
         let mul = x2.scale_real(MAGIC_9369, engine)?;
 
         let z = [&mul, x1].einsum("bc,ac->abc", engine)?; // ~einsum_1
-        let z = [&z, &w_].einsum("ψφα,βφψ->βα", engine)?; // [128, num_config_atoms] ~ tensordot
+        let z = [&z, &w_].einsum("ψφα,βφψ->βα", engine)?; // [128, num_i] ~ tensordot
         z
     };
 
@@ -1270,12 +1270,12 @@ fn calculate_interaction(
     // ---- Port `message` ----
 
     // (colmaj)
-    // `message` [2048, num_config_atoms(12)] is the return value of `mace.tools.scatter_sum`.
+    // `message` [2048, num_i] is the return value of `mace.tools.scatter_sum`.
     // `scatter_sum` takes tensor arguments:
     //  - `src=mji` [2048, num_edges(130)]
     //  - `index=edge_index[1]` [num_edges(130)]
     //  - `dim=0`
-    //  - `dim_size=node_feats.shape[0]`, which is num_config_atoms(12).
+    //  - `dim_size=node_feats.shape[0]`, which is num_i(12).
 
     // Perhaps this is the "message-passing"
 
@@ -1299,13 +1299,13 @@ fn calculate_interaction(
         let src = mji;
 
         /*
-        let x = Tensor::zeros(DType::F64, vec![num_config_atoms, 2048])?;
+        let x = Tensor::zeros(DType::F64, vec![num_i, 2048])?;
         let x = x
         */
         // `scatter_sum` operation
         // consider Using `scatter` of tenferro TODO!
         let mut colmaj = Vec::new();
-        for idx_config_atoms in 0..num_config_atoms {
+        for idx_config_atoms in 0..num_i {
             for idx_j in 0..2048 {
                 let mut value = 0.0;
                 for (idx_edges, idx_config_atoms_) in index.as_slice::<i32>()?.iter().enumerate() {
@@ -1316,7 +1316,7 @@ fn calculate_interaction(
                 colmaj.push(value);
             }
         }
-        Tensor::from_vec_col_major(vec![2048, num_config_atoms], colmaj)?
+        Tensor::from_vec_col_major(vec![2048, num_i], colmaj)?
     };
     // success!
     // my triple for loops is not elegant though TODO
@@ -1331,49 +1331,49 @@ fn calculate_interaction(
     // Compiled graph on e3 again
 
     let message = {
-        // let x = message; // [2048, num_config_atoms]
+        // let x = message; // [2048, num_i]
 
         // ~+~+~+~
 
         let a0 = message.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![128, num_config_atoms],
+                limits: vec![128, num_i],
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [128, num_config_atoms] ~ reshape_2
-        let a0 = a0.reshape(&[1, 128, num_config_atoms], engine)?;
+        )?; // [128, num_i] ~ reshape_2
+        let a0 = a0.reshape(&[1, 128, num_i], engine)?;
 
         let a1 = message.slice(
             SliceConfig {
                 starts: vec![128, 0],
-                limits: vec![128 + 384, num_config_atoms],
+                limits: vec![128 + 384, num_i],
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [384, num_config_atoms] ~ reshape_3
-        let a1 = a1.reshape(&[3, 128, num_config_atoms], engine)?;
+        )?; // [384, num_i] ~ reshape_3
+        let a1 = a1.reshape(&[3, 128, num_i], engine)?;
 
         let a2 = message.slice(
             SliceConfig {
                 starts: vec![512, 0],
-                limits: vec![512 + 640, num_config_atoms],
+                limits: vec![512 + 640, num_i],
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [640, num_config_atoms] ~ reshape_4
-        let a2 = a2.reshape(&[5, 128, num_config_atoms], engine)?;
+        )?; // [640, num_i] ~ reshape_4
+        let a2 = a2.reshape(&[5, 128, num_i], engine)?;
 
         let a3 = message.slice(
             SliceConfig {
                 starts: vec![1152, 0],
-                limits: vec![1152 + 896, num_config_atoms],
+                limits: vec![1152 + 896, num_i],
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [896, num_config_atoms] ~ reshape_4
-        let a3 = a3.reshape(&[7, 128, num_config_atoms], engine)?;
+        )?; // [896, num_i] ~ reshape_4
+        let a3 = a3.reshape(&[7, 128, num_i], engine)?;
 
         // ~+~+~+~
 
@@ -1426,7 +1426,7 @@ fn calculate_interaction(
 
         // =-=-=-=-=-=-=
 
-        // a is "lαc" [num_l, 128, num_config_atoms] (in COLMAJ) (num_l is 1, 3, 5, 7 for a0, ..., a3)
+        // a is "lαc" [num_l, 128, num_i] (in COLMAJ) (num_l is 1, 3, 5, 7 for a0, ..., a3)
         // b is "αβ" [128, 128]
         // ```pseudo-pytorch-python
         // x = tensordot(a0, b0, ([1], [0]), None, ) # As if "cαl,αβ->clβ" (in rowmaj)
@@ -1439,19 +1439,19 @@ fn calculate_interaction(
         let x2 = [&a2, &b2].einsum("lαc,βα->lβc", engine)?;
         let x3 = [&a3, &b3].einsum("lαc,βα->lβc", engine)?;
 
-        let x0 = x0.reshape(&[128, num_config_atoms], engine)?;
-        let x1 = x1.reshape(&[384, num_config_atoms], engine)?;
-        let x2 = x2.reshape(&[640, num_config_atoms], engine)?;
-        let x3 = x3.reshape(&[896, num_config_atoms], engine)?;
+        let x0 = x0.reshape(&[128, num_i], engine)?;
+        let x1 = x1.reshape(&[384, num_i], engine)?;
+        let x2 = x2.reshape(&[640, num_i], engine)?;
+        let x3 = x3.reshape(&[896, num_i], engine)?;
 
-        let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?; // [2048, num_config_atoms]
+        let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?; // [2048, num_i]
 
         // ==== 2026-12-12 ====
 
-        let y = y.div(interaction.avg_num_neighbors, engine)?; // [2048, num_config_atoms]
+        let y = y.div(interaction.avg_num_neighbors, engine)?; // [2048, num_i]
         // Result is correct up to here.
 
-        // y.reshape(&[16, 128, num_config_atoms], engine)?
+        // y.reshape(&[16, 128, num_i], engine)?
         // NEXT: port `reshape_irreps`
         y
     };
@@ -1463,7 +1463,7 @@ fn calculate_interaction(
         let a0 = message.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![128, num_config_atoms],
+                limits: vec![128, num_i],
                 strides: vec![1, 1],
             },
             engine,
@@ -1471,7 +1471,7 @@ fn calculate_interaction(
         let a1 = message.slice(
             SliceConfig {
                 starts: vec![128, 0],
-                limits: vec![4 * 128, num_config_atoms],
+                limits: vec![4 * 128, num_i],
                 strides: vec![1, 1],
             },
             engine,
@@ -1479,7 +1479,7 @@ fn calculate_interaction(
         let a2 = message.slice(
             SliceConfig {
                 starts: vec![4 * 128, 0],
-                limits: vec![9 * 128, num_config_atoms],
+                limits: vec![9 * 128, num_i],
                 strides: vec![1, 1],
             },
             engine,
@@ -1487,16 +1487,16 @@ fn calculate_interaction(
         let a3 = message.slice(
             SliceConfig {
                 starts: vec![9 * 128, 0],
-                limits: vec![16 * 128, num_config_atoms],
+                limits: vec![16 * 128, num_i],
                 strides: vec![1, 1],
             },
             engine,
         )?;
 
-        let a0 = a0.reshape(&[1, 128, num_config_atoms], engine)?;
-        let a1 = a1.reshape(&[3, 128, num_config_atoms], engine)?;
-        let a2 = a2.reshape(&[5, 128, num_config_atoms], engine)?;
-        let a3 = a3.reshape(&[7, 128, num_config_atoms], engine)?;
+        let a0 = a0.reshape(&[1, 128, num_i], engine)?;
+        let a1 = a1.reshape(&[3, 128, num_i], engine)?;
+        let a2 = a2.reshape(&[5, 128, num_i], engine)?;
+        let a3 = a3.reshape(&[7, 128, num_i], engine)?;
 
         Tensor::concatenate(&[&a0, &a1, &a2, &a3], 0, engine)?
     };

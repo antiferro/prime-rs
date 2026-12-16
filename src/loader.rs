@@ -120,7 +120,7 @@ pub struct Model<'a> {
     pub scale: &'a Tensor,
     pub shift: &'a Tensor,
 
-    pub num_k: usize, // N_channels in the paper.
+    pub num_k: usize, // N_channels in the paper
 }
 
 impl<'a> Model<'a> {
