@@ -100,7 +100,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             colmaj.push(atom.z);
         }
         Tensor::from_vec_col_major(vec![3, num_i], colmaj)?
-    };
+    }; // [3, num_i]; r in the paper
 
     let config_atomic_numbers = {
         // TODO: Froze the map.
@@ -119,7 +119,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
 
         Tensor::from_vec_col_major(vec![num_i], colmaj)?
-    }; // [num_i]
+    }; // [num_i]; z in the paper
 
     let node_attrs = {
         // TODO: Consider using tenferro `scatter`.
@@ -137,7 +137,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
 
         Tensor::from_vec_col_major(vec![model.num_k, num_i], colmaj)?
-    }; // [num_k, num_i]
+    }; // [num_k, num_i]; h^(0) in the paper
 
     // ==== 2026-11-27 ====
 
@@ -151,7 +151,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
     // (actually a colvec becomes a rowvec in PyTorch).
 
-    let node_e0 = [model.atomic_energies, &node_attrs].einsum("m,mc->c", &mut engine)?; // [num_i]
+    let node_e0 = [model.atomic_energies, &node_attrs].einsum("k,ki->i", &mut engine)?; // [num_i]; E^(0) in the paper
 
     // TODO: Consider using tenferro's `scatter` etc.
     // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.

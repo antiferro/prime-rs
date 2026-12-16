@@ -92,8 +92,7 @@ pub struct Model<'a> {
     // ~ z_table // [num_model_atoms]
     pub atomic_numbers: &'a Tensor,
 
-    // [num_model_atoms]
-    pub atomic_energies: &'a Tensor,
+    pub atomic_energies: &'a Tensor, // [num_k]; W_readout^(0) in the paper
 
     // [num_nodes*num_model_atoms]
     pub node_embedding_linear_weight: &'a Tensor,
