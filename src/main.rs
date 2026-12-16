@@ -4,6 +4,7 @@ mod xyz;
 
 use std::collections::HashMap;
 use std::error::Error;
+use std::iter::zip;
 use std::process::exit;
 
 use antiferro_pretty::Pretty;
@@ -12,7 +13,7 @@ use tenferro_einsum::EinsumOps;
 use tenferro_runtime::{CoreOps, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
-use loader::{Layer, Model_};
+use loader::{Interaction, Model_, Product};
 use real_spherical_harmonics::real_spherical_harmonics;
 use xyz::read_xyz_file;
 
@@ -68,7 +69,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         tensor.print()?;
     }
     print!("\x1b[39m");
-    std::io::stdout().flush()?;
     */
 
     // `data.AtomicData.from_config` from the official Python implementation mace
@@ -474,7 +474,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut node_feats_ = node_feats;
 
-    for (i, layer) in model_.layers.iter().enumerate() {
+    for (interaction, product) in zip(model_.interactions, model_.products) {
         let (node_feats, sc) = calculate_interaction(
             &node_feats_,
             &mut engine,
@@ -486,17 +486,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             num_config_atoms,
             &node_attrs,
             num_model_atoms,
-            layer,
+            &interaction,
         )?;
 
         let node_feats = calculate_product(
             &node_feats,
             &node_attrs,
-            &model,
             &mut engine,
             num_nodes,
-            i,
             &sc,
+            &product,
         )?;
 
         node_feats_ = node_feats.duplicate()?; // TODO it's just a workaround
@@ -719,11 +718,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn calculate_product(
     node_feats: &Tensor,
     node_attrs: &Tensor,
-    model: &HashMap<String, Tensor>,
     engine: &mut CpuEngine,
     num_nodes: usize,
-    products_i: usize,
     sc: &Tensor,
+    product: &Product,
 ) -> Result<Tensor, Box<dyn Error>> {
     // ---- port self.symmetric_contractions ----
 
@@ -753,16 +751,12 @@ fn calculate_product(
         // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
         // The "pseudocode" actually works as a valid python somehow.
 
-        let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
+        // let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
 
         let mut out = {
             let (x__, y__, w__, z__) = (
-                &model[&format!(
-                    "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{correlation}"
-                )],
-                &model[&format!(
-                    "products.{products_i}.symmetric_contractions.contractions.0.weights_max"
-                )],
+                product.symmetric_contractions_contractions_0_u_matrix_3, // U_matrix_{correlation}
+                product.symmetric_contractions_contractions_0_weights_max,
                 x,
                 y,
             ); // confusing!
@@ -797,52 +791,70 @@ fn calculate_product(
 
         // contract_weights; .code again
 
-        // TODO: it's hardcoded here; 2 is at least for MACE-MP-0a-small.
+        // TODO: 2 is at least for MACE-MP-0a-small.
         // I've not checked the other models yet and the number may or may not vary.
-        let loop_times = 2;
+        // let loop_times = 2;
 
-        for i in 0..loop_times {
+        {
+            // let i = 0;
+
+            /*
             let x__ = &model[&format!(
                 "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
                 correlation - i - 1
-            )]; // 3D [num_a, 16, 16] for i==0 (colmaj)
-            // 2D [num_a, 16] for i==1
-
-            let y__ = &model[&format!(
-                "products.{products_i}.symmetric_contractions.contractions.0.weights.{i}"
-            )]; // ~weight
+            )];
+            */
 
             let z__ = &y; // [num_model_atoms, num_config_atoms]
 
             // weight.print()?; // [128, num_a, num_model_atoms] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
 
-            let c_tensor = match i {
-                0 => {
-                    let tensordot = [z__, y__].einsum("mc,αam->αac", engine)?;
-                    [&tensordot, x__].einsum("αac,aβγ->βγαc", engine)? // ~tensordot_1
-                }
-                1 => {
-                    let tensordot = [z__, y__].einsum("mc,αam->αac", engine)?;
-                    [&tensordot, x__].einsum("αac,aβ->βαc", engine)? // ~tensordot_1
-                }
-                _ => panic!("not expected that"),
+            let c_tensor = {
+                let tensordot = [z__, product.symmetric_contractions_contractions_0_weights_0]
+                    .einsum("mc,αam->αac", engine)?;
+                [
+                    &tensordot,
+                    product.symmetric_contractions_contractions_0_u_matrix_2,
+                ]
+                .einsum("αac,aβγ->βγαc", engine)? // ~tensordot_1
             };
 
             let c_tensor = c_tensor.add(&out, engine)?;
 
-            match i {
-                0 => {
-                    // print(contract_features.code)
-                    // It's just an einsum
-                    out = [x, &c_tensor].einsum("cba,cdba->dba", engine)?;
-                }
-                1 => {
-                    // print(contract_features.code)
-                    // It's just an einsum again
-                    out = [x, &c_tensor].einsum("cba,cba->ba", engine)?;
-                }
-                _ => panic!("not expected that"),
-            }
+            // print(contract_features.code)
+            // It's just an einsum
+            out = [x, &c_tensor].einsum("cba,cdba->dba", engine)?;
+        }
+
+        {
+            // let i = 1;
+
+            /*
+            let x__ = &model[&format!(
+                "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
+                correlation - i - 1
+            )];
+            */
+
+            let z__ = &y; // [num_model_atoms, num_config_atoms]
+
+            // weight.print()?; // [128, num_a, num_model_atoms] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
+
+            let c_tensor = {
+                let tensordot = [z__, product.symmetric_contractions_contractions_0_weights_1]
+                    .einsum("mc,αam->αac", engine)?;
+                [
+                    &tensordot,
+                    product.symmetric_contractions_contractions_0_u_matrix_1,
+                ]
+                .einsum("αac,aβ->βαc", engine)? // ~tensordot_1
+            };
+
+            let c_tensor = c_tensor.add(&out, engine)?;
+
+            // print(contract_features.code)
+            // It's just an einsum again
+            out = [x, &c_tensor].einsum("cba,cba->ba", engine)?;
         }
 
         out
@@ -858,12 +870,8 @@ fn calculate_product(
     // - `self.linear`: `mace.modules.wrapper_ops.Linear` which I've ported as `calculate_product_common`.
 
     // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
-    let (result, _) = calculate_product_common(
-        &model[&format!("products.{products_i}.linear.weight")],
-        num_nodes,
-        engine,
-        &node_feats,
-    )?;
+    let (result, _) =
+        calculate_product_common(product.linear_weight, num_nodes, engine, &node_feats)?;
     let result = result.add(&sc, engine)?;
 
     Ok(result)
@@ -899,7 +907,7 @@ fn calculate_interaction(
     num_config_atoms: usize,
     node_attrs: &Tensor,
     num_model_atoms: usize,
-    layer: &Layer,
+    interaction: &Interaction,
 ) -> Result<(Tensor, Tensor), Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -935,7 +943,7 @@ fn calculate_interaction(
         // let x2_ = x2.reshape(&[1, 89, num_config_atoms], engine); // useless
         // ~ reshape_4
 
-        let w = layer.skip_tp_weight; // [16384*num_model_atoms (1458176)]
+        let w = interaction.skip_tp_weight; // [16384*num_model_atoms (1458176)]
         // ~ reshape_2
         // ~ getitem_4
 
@@ -960,7 +968,7 @@ fn calculate_interaction(
     // o3.Linear again
     // update node_feats
     let (node_feats, num_fnodes) =
-        calculate_product_common(layer.linear_up_weight, num_nodes, engine, node_feats)?;
+        calculate_product_common(interaction.linear_up_weight, num_nodes, engine, node_feats)?;
 
     // ==== 2026-12-03 ====
 
@@ -984,23 +992,23 @@ fn calculate_interaction(
     // 7. x = x @ w3
     // (no last activation because of the if conditions)
 
-    let num_0 = layer.conv_tp_weights_layer0_weight.shape()[1];
-    let num_1 = layer.conv_tp_weights_layer1_weight.shape()[1];
-    let num_2 = layer.conv_tp_weights_layer2_weight.shape()[1];
-    let num_3 = layer.conv_tp_weights_layer3_weight.shape()[1];
+    let num_0 = interaction.conv_tp_weights_layer0_weight.shape()[1];
+    let num_1 = interaction.conv_tp_weights_layer1_weight.shape()[1];
+    let num_2 = interaction.conv_tp_weights_layer2_weight.shape()[1];
+    let num_3 = interaction.conv_tp_weights_layer3_weight.shape()[1];
 
     // Corresponds to the reference implementation's (Python e3nn's)
     // `/ (self.h_in * self.var_in)**0.5`
-    let w0 = layer
+    let w0 = interaction
         .conv_tp_weights_layer0_weight
         .scale_real(1.0f64 / (num_0 as f64).sqrt(), engine)?;
-    let w1 = layer
+    let w1 = interaction
         .conv_tp_weights_layer1_weight
         .scale_real(1.0f64 / (num_1 as f64).sqrt(), engine)?;
-    let w2 = layer
+    let w2 = interaction
         .conv_tp_weights_layer2_weight
         .scale_real(1.0f64 / (num_2 as f64).sqrt(), engine)?;
-    let w3 = layer
+    let w3 = interaction
         .conv_tp_weights_layer3_weight
         .scale_real(1.0f64 / (num_3 as f64).sqrt(), engine)?;
 
@@ -1372,7 +1380,7 @@ fn calculate_interaction(
 
         // ~+~+~+~
 
-        let b0 = layer.linear_weight.slice(
+        let b0 = interaction.linear_weight.slice(
             SliceConfig {
                 starts: vec![0],
                 limits: vec![16384],
@@ -1382,7 +1390,7 @@ fn calculate_interaction(
         )?; // [16384]
         let b0 = b0.reshape(&[128, 128], engine)?;
 
-        let b1 = layer.linear_weight.slice(
+        let b1 = interaction.linear_weight.slice(
             SliceConfig {
                 starts: vec![16384],
                 limits: vec![16384 + 16384],
@@ -1392,7 +1400,7 @@ fn calculate_interaction(
         )?; // [16384]
         let b1 = b1.reshape(&[128, 128], engine)?;
 
-        let b2 = layer.linear_weight.slice(
+        let b2 = interaction.linear_weight.slice(
             SliceConfig {
                 starts: vec![32768],
                 limits: vec![32768 + 16384],
@@ -1402,7 +1410,7 @@ fn calculate_interaction(
         )?; // [16384]
         let b2 = b2.reshape(&[128, 128], engine)?;
 
-        let b3 = layer.linear_weight.slice(
+        let b3 = interaction.linear_weight.slice(
             SliceConfig {
                 starts: vec![49152],
                 limits: vec![49152 + 16384],
@@ -1443,7 +1451,7 @@ fn calculate_interaction(
 
         // ==== 2026-12-12 ====
 
-        let y = y.div(layer.avg_num_neighbors, engine)?; // [2048, num_config_atoms]
+        let y = y.div(interaction.avg_num_neighbors, engine)?; // [2048, num_config_atoms]
         // Result is correct up to here.
 
         // y.reshape(&[16, 128, num_config_atoms], engine)?
