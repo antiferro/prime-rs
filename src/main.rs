@@ -483,7 +483,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         let node_feats = calculate_interaction(
             &node_feats_,
             &mut engine,
-            num_nodes,
             &edge_feats,
             &edge_index,
             num_e,
@@ -896,9 +895,6 @@ fn calculate_product_common(
 ) -> Result<(Tensor, usize), Box<dyn Error>> {
     let num_fnodes = weight.shape()[0] / num_nodes; // TODO probably num_fnodes == num_nodes
 
-    println!("num_nodes: {num_nodes}");
-    println!("num_fnodes: {num_fnodes}");
-
     let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
 
     // Another magic number
@@ -967,7 +963,6 @@ fn calculate_sc(
 fn calculate_interaction(
     node_feats: &Tensor,
     engine: &mut CpuEngine,
-    num_nodes: usize,
     edge_feats: &Tensor,
     edge_index: &Tensor,
     num_e: usize,
@@ -979,10 +974,20 @@ fn calculate_interaction(
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
     // which is defined in mace/modules/blocks.py.
 
+    let num_k_ = 128;
+
     // o3.Linear again
     // update node_feats
-    let (node_feats, num_fnodes) =
-        calculate_product_common(interaction.linear_up_weight, num_nodes, engine, node_feats)?;
+
+    let node_feats = {
+        let weight = interaction
+            .linear_up_weight
+            .reshape(&[num_k_, num_k_], engine)?;
+
+        let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k_, num_i]
+
+        [&a, &weight].einsum("ki,Kk->Ki", engine)? // [num_k_, num_i]
+    };
 
     // ==== 2026-12-03 ====
 
@@ -1006,10 +1011,10 @@ fn calculate_interaction(
     // 7. x = x @ w3
     // (no last activation because of the if conditions)
 
-    let num_0 = interaction.conv_tp_weights_layer0_weight.shape()[1];
+    let num_0 = interaction.conv_tp_weights_layer0_weight.shape()[1]; // = num_n
     let num_1 = interaction.conv_tp_weights_layer1_weight.shape()[1];
     let num_2 = interaction.conv_tp_weights_layer2_weight.shape()[1];
-    let num_3 = interaction.conv_tp_weights_layer3_weight.shape()[1];
+    let num_3 = interaction.conv_tp_weights_layer3_weight.shape()[1]; // = num_k_ * 4
 
     // Corresponds to the reference implementation's (Python e3nn's)
     // `/ (self.h_in * self.var_in)**0.5`
@@ -1029,13 +1034,13 @@ fn calculate_interaction(
     // ==== 2026-12-04 ====
 
     // edge_feats [num_n, num_e]
-    let x = [edge_feats, &w0].einsum("be,αb->αe", engine)?;
+    let x = [edge_feats, &w0].einsum("ne,βn->βe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let x = [&x, &w2].einsum("βe,γβ->γe", engine)?;
+    let x = [&x, &w2].einsum("αe,βα->βe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let tp_weights = [&x, &w3].einsum("γe,δγ->δe", engine)?; // [512, num_e]; R in the paper
+    let tp_weights = [&x, &w3].einsum("αe,βα->βe", engine)?; // [num_k_ * 4, num_e]; R in the paper
     // correct up to here now.
 
     // ---- Port `mji` ----
@@ -1077,16 +1082,16 @@ fn calculate_interaction(
             let b = node_feats.slice(
                 SliceConfig {
                     starts: vec![0, *i as usize],
-                    limits: vec![num_fnodes, (*i as usize) + 1],
+                    limits: vec![num_k_, (*i as usize) + 1],
                     strides: vec![1, 1],
                 },
                 engine,
-            )?; // [num_fnodes, 1]
+            )?; // [num_k_, 1]
 
             colmaj.extend_from_slice(b.as_slice::<f64>()?);
         }
 
-        Tensor::from_vec_col_major(vec![num_fnodes, num_e], colmaj)? // [num_fnodes(128), num_e(130)]
+        Tensor::from_vec_col_major(vec![num_k_, num_e], colmaj)?
     };
 
     // put `print(self._compiled_main_left_right.code) in `forward`
@@ -1094,8 +1099,6 @@ fn calculate_interaction(
     // ==== 2026-12-09 ====
 
     // ==== 2026-12-10 ====
-
-    let num_k_ = 128;
 
     let mji = {
         let x1 = x;
