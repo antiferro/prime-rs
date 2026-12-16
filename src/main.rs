@@ -1,8 +1,10 @@
+mod loader;
 mod real_spherical_harmonics;
 mod xyz;
 
 use std::collections::HashMap;
 use std::error::Error;
+use std::process::exit;
 
 use antiferro_pretty::Pretty;
 use tenferro_cpu::CpuEngine;
@@ -10,6 +12,7 @@ use tenferro_einsum::EinsumOps;
 use tenferro_runtime::{CoreOps, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
+use loader::Model_;
 use real_spherical_harmonics::real_spherical_harmonics;
 use xyz::read_xyz_file;
 
@@ -47,6 +50,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     let model = safetenferro::load_safetensors_permuted(model_path)?;
+
+    let model_ = match Model_::new(&model) {
+        Ok(model_) => model_,
+        Err(err) => {
+            eprintln!("Sorry, an error occured while loading the model.");
+            eprintln!("{err:?}");
+            exit(1);
+        }
+    };
 
     /*
     print!("\x1b[91m");
@@ -109,18 +121,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         Tensor::from_vec_col_major(vec![num_config_atoms], colmaj)?
     }; // [num_config_atoms]
 
-    // The atomic numbers the model supports.
-    // If it only supports H, C, N, and O, then it'd be: [1, 6, 7, 8].
-    let atomic_numbers = &model["atomic_numbers"]; // ~ z_table // [num_model_atoms]
-
-    let num_model_atoms = atomic_numbers.shape()[0];
+    let num_model_atoms = model_.atomic_numbers.shape()[0];
 
     let node_attrs = {
         // TODO: Consider using tenferro `scatter`.
 
         let mut colmaj = Vec::new();
         for config_atomic_number in config_atomic_numbers.as_slice::<i64>()? {
-            for atomic_number in atomic_numbers.as_slice::<i64>()? {
+            for atomic_number in model_.atomic_numbers.as_slice::<i64>()? {
                 let onehot_value = if config_atomic_number == atomic_number {
                     1.0
                 } else {
