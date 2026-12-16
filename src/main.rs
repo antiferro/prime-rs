@@ -478,7 +478,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut node_feats_ = node_feats;
 
     for (interaction, product) in zip(&model.interactions, &model.products) {
-        let (node_feats, sc) = calculate_interaction(
+        let sc = calculate_sc(&node_feats_, &node_attrs, interaction, &model, &mut engine)?;
+
+        let node_feats = calculate_interaction(
             &node_feats_,
             &mut engine,
             num_nodes,
@@ -487,9 +489,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             num_e,
             &edge_attrs,
             num_i,
-            &node_attrs,
             interaction,
-            &model,
         )?;
 
         // node_feats.print()?; // [16, 128, num_i]
@@ -910,27 +910,13 @@ fn calculate_product_common(
     Ok((a, num_fnodes))
 }
 
-#[allow(clippy::too_many_arguments)] // TODO
-fn calculate_interaction(
+fn calculate_sc(
     node_feats: &Tensor,
-    engine: &mut CpuEngine,
-    num_nodes: usize,
-    edge_feats: &Tensor,
-    edge_index: &Tensor,
-    num_e: usize,
-    edge_attrs: &Tensor,
-    num_i: usize,
     node_attrs: &Tensor,
     interaction: &Interaction,
     model: &Model,
-) -> Result<(Tensor, Tensor), Box<dyn Error>> {
-    // In the reference implementation (pytorch mace),
-    // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
-    // which is defined in mace/modules/blocks.py.
-
-    // /-/-/-/-/-/-/-/-/-/-/
-
-    // I haven't written code for `sc`
+    engine: &mut CpuEngine,
+) -> Result<Tensor, Box<dyn Error>> {
     // 2026-12-13
 
     // `sc` is the result tensor of `self.skip_tp`.
@@ -941,45 +927,57 @@ fn calculate_interaction(
     //
     // compiled graph again.
 
-    // TODO: Separate `sc` from `calculate_interaction`?
-    let sc = {
-        let x1 = node_feats; // [128, num_i]
-        // ~ broadcast_to
-        // ~ reshape
-        // ~ reshape_6
+    let x1 = node_feats; // [128, num_i]
+    // ~ broadcast_to
+    // ~ reshape
+    // ~ reshape_6
 
-        // let x1_ = x1.reshape(&[1, 128, num_i], engine); // useless
-        // ~ reshape_3
+    // let x1_ = x1.reshape(&[1, 128, num_i], engine); // useless
+    // ~ reshape_3
 
-        let x2 = node_attrs; // [num_k, num_i]
-        // ~ broadcast_to_1
-        // ~ reshape_1
-        // ~ reshape_7
+    let x2 = node_attrs; // [num_k, num_i]
+    // ~ broadcast_to_1
+    // ~ reshape_1
+    // ~ reshape_7
 
-        // let x2_ = x2.reshape(&[1, num_k, num_i], engine); // useless
-        // ~ reshape_4
+    // let x2_ = x2.reshape(&[1, num_k, num_i], engine); // useless
+    // ~ reshape_4
 
-        let w = interaction.skip_tp_weight; // [16384*num_k (1458176)]
-        // ~ reshape_2
-        // ~ getitem_4
+    let w = interaction.skip_tp_weight; // [16384*num_k (1458176)]
+    // ~ reshape_2
+    // ~ getitem_4
 
-        let w_ = w.reshape(&[128, model.num_k, 128], engine)?;
-        // ~ reshape_5
+    let w_ = w.reshape(&[128, model.num_k, 128], engine)?;
+    // ~ reshape_5
 
-        /*
-        x1.print()?;
-        x2.print()?;
-        w.print()?;
-        */
+    /*
+    x1.print()?;
+    x2.print()?;
+    w.print()?;
+    */
 
-        let mul = x2.scale_real(MAGIC_9369, engine)?;
+    let mul = x2.scale_real(MAGIC_9369, engine)?;
 
-        let z = [&mul, x1].einsum("bc,ac->abc", engine)?; // ~einsum_1
-        let z = [&z, &w_].einsum("ψφα,βφψ->βα", engine)?; // [128, num_i] ~ tensordot
-        z
-    };
+    let z = [&mul, x1].einsum("bc,ac->abc", engine)?; // ~einsum_1
+    let z = [&z, &w_].einsum("ψφα,βφψ->βα", engine)?; // [128, num_i] ~ tensordot
+    Ok(z)
+}
 
-    // /-/-/-/-/-/-/-/-/-/-/
+#[allow(clippy::too_many_arguments)] // TODO
+fn calculate_interaction(
+    node_feats: &Tensor,
+    engine: &mut CpuEngine,
+    num_nodes: usize,
+    edge_feats: &Tensor,
+    edge_index: &Tensor,
+    num_e: usize,
+    edge_attrs: &Tensor,
+    num_i: usize,
+    interaction: &Interaction,
+) -> Result<Tensor, Box<dyn Error>> {
+    // In the reference implementation (pytorch mace),
+    // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
+    // which is defined in mace/modules/blocks.py.
 
     // o3.Linear again
     // update node_feats
@@ -1541,7 +1539,7 @@ fn calculate_interaction(
         Tensor::concatenate(&[&a0, &a1, &a2, &a3], 0, engine)?
     };
 
-    Ok((result, sc))
+    Ok(result)
 }
 
 // Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
