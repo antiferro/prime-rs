@@ -282,18 +282,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ==== 2026-11-29 ====
 
-    let (node_feats, num_nodes) = {
-        let num_nodes = model.node_embedding_linear_weight.shape()[0] / model.num_k;
+    let (node_feats, num_k_) = {
+        let num_k_ = model.node_embedding_linear_weight.shape()[0] / model.num_k;
         let weight = model
             .node_embedding_linear_weight
-            .reshape(&[num_nodes, model.num_k], &mut engine)?; // [num_nodes, num_k] // ??? in the paper
+            .reshape(&[num_k_, model.num_k], &mut engine)?; // [num_k_, num_k] // ??? in the paper
 
         let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_k, num_i]
 
-        let a = [&a, &weight].einsum("ki,nk->ni", &mut engine)?; // [num_nodes, num_i] // ??? in the paper
+        let a = [&a, &weight].einsum("ki,nk->ni", &mut engine)?; // [num_k_, num_i] // ??? in the paper
 
         // The calculation was simple than I expected
-        (a, num_nodes)
+        (a, num_k_)
     };
 
     // ---- Port edge_attrs ----
@@ -466,6 +466,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
 
     println!("num_k: {}", model.num_k);
+    println!("num_k_: {}", num_k_);
     println!("num_n: {}", num_n);
     println!("num_i: {}", num_i); // Depends on .xyz.
     println!("num_e: {}", num_e); // Depends on .xyz.
@@ -489,19 +490,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             &edge_attrs,
             num_i,
             interaction,
+            num_k_,
         )?; // A in the paper
 
         // node_feats.print()?; // [16, 128, num_i]
         // sc.print()?; // [128, num_i]
 
-        let node_feats = calculate_product(
-            &node_feats,
-            &node_attrs,
-            &mut engine,
-            num_nodes,
-            &sc,
-            product,
-        )?;
+        let node_feats =
+            calculate_product(&node_feats, &node_attrs, &mut engine, num_k_, &sc, product)?;
 
         // node_feats.print()?; // [128, num_i]
 
@@ -729,7 +725,7 @@ fn calculate_product(
     node_feats: &Tensor,
     node_attrs: &Tensor,
     engine: &mut CpuEngine,
-    num_nodes: usize,
+    num_k_: usize,
     sc: &Tensor,
     product: &Product,
 ) -> Result<Tensor, Box<dyn Error>> {
@@ -745,16 +741,8 @@ fn calculate_product(
     // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
 
     let node_feats = {
-        let x = &node_feats; // [16, 128, num_i]
-        let y = &node_attrs; // [num_k, num_i]
-
-        /*
-        println!("x");
-        x.print()?;
-
-        println!("y");
-        y.print()?;
-        */
+        let x = &node_feats; // [16, num_k_, num_i]
+        let y = &node_attrs; // [num_k(89 "8"), num_i]
 
         // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
         // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
@@ -763,39 +751,14 @@ fn calculate_product(
 
         // let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
 
-        let mut out = {
-            let (x__, y__, w__, z__) = (
-                product.symmetric_contractions_contractions_0_u_matrix_3, // U_matrix_{correlation}
-                product.symmetric_contractions_contractions_0_weights_max,
-                x,
-                y,
-            ); // confusing!
-
-            // pseudo (colmaj)
-            // tensordot = [z, y].einsum("mc,αβm->αβc") [128, 23, num_i]
-            // einsum = [tensordot, w].einsum("bda,cba->cbda")
-            // tensordot_1 = [einsum, x].einsum("adbc,baζη->ζηdc")
-
-            // ~`z` is at least 2D
-            // ~`y` is at least 1D
-            //
-            // ~`tensordot` is 4D
-            // ~`w` is 3D "abc"
-            //
-            // ~`einsum` is 4D
-            // ~`x` is at least 4D
-            //
-            // therefore...
-            // ~x = x__
-            // ~w = y__ or w__
-            // ~z = y__ or w__ or z__
-            // ~y = y__ or w__ or z__
-
-            let tensordot = [z__, y__].einsum("mc,αβm->αβc", engine)?;
-            let einsum = [&tensordot, w__].einsum("bda,cba->cbda", engine)?;
-            [&einsum, x__].einsum("adbc,baζη->ζηdc", engine)? // ~tensordot_1
-        };
-        // result matches up to here
+        let mut out = [
+            product.symmetric_contractions_contractions_0_u_matrix_3,
+            x,
+            product.symmetric_contractions_contractions_0_weights_max,
+            y,
+        ]
+        .einsum("αγεδ,γβi,βα8,8i->εδβi", engine)?;
+        // Fantastic, I can even use a digit as an einsum index.
 
         // ==== 2026-12-15 ====
 
@@ -880,30 +843,19 @@ fn calculate_product(
     // - `self.linear`: `mace.modules.wrapper_ops.Linear` which I've ported as `calculate_product_common`.
 
     // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
-    let (result, _) =
-        calculate_product_common(product.linear_weight, num_nodes, engine, &node_feats)?;
+
+    let result = {
+        let weight = product.linear_weight.reshape(&[num_k_, num_k_], engine)?;
+
+        let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k_, num_i]
+
+        [&weight, &a].einsum("Kk,ki->Ki", engine)? // [num_k_, num_i]
+    };
+
+    // Eq. (12) in the paper
     let result = result.add(&sc, engine)?;
 
     Ok(result)
-}
-
-fn calculate_product_common(
-    weight: &Tensor,
-    num_nodes: usize,
-    engine: &mut CpuEngine,
-    node_feats: &Tensor,
-) -> Result<(Tensor, usize), Box<dyn Error>> {
-    let num_fnodes = weight.shape()[0] / num_nodes; // TODO probably num_fnodes == num_nodes
-
-    let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
-
-    // Another magic number
-    let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_nodes, num_i]
-
-    let a = [&a, &weight].einsum("nc,fn->fc", engine)?; // [num_fnodes, num_i]
-
-    // The calculation was simple than I expected
-    Ok((a, num_fnodes))
 }
 
 fn calculate_sc(
@@ -969,12 +921,11 @@ fn calculate_interaction(
     edge_attrs: &Tensor,
     num_i: usize,
     interaction: &Interaction,
+    num_k_: usize,
 ) -> Result<Tensor, Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
     // which is defined in mace/modules/blocks.py.
-
-    let num_k_ = 128;
 
     // o3.Linear again
     // update node_feats
@@ -1074,7 +1025,6 @@ fn calculate_interaction(
             },
             engine,
         )?; // [num_e(130), 1]
-        // It should have been num_e, not num_nodes!
 
         for i in edge_index_0.as_slice::<i32>()? {
             // The "slice" in the above line (Rust slice) and
@@ -1395,8 +1345,6 @@ fn calculate_interaction(
     let result = message.reshape(&[16, 128, num_i], engine)?;
     // Because it's wrong TODO
     */
-
-    message.print()?;
 
     Ok(message)
 }
