@@ -123,7 +123,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let num_config_atoms = molecule.atoms.len();
 
     let positions = {
-        let colmaj = Vec::new();
+        let mut colmaj = Vec::new();
         for atom in &molecule.atoms {
             colmaj.push(atom.x);
             colmaj.push(atom.y);
