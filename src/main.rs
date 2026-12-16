@@ -479,6 +479,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut node_feats_ = node_feats;
 
     for (interaction, product) in zip(&model.interactions, &model.products) {
+        // The second term of the RHS of Eq. (12) in the paper
         let sc = calculate_sc(&node_feats_, &node_attrs, interaction, &model, &mut engine)?;
 
         let node_feats = calculate_interaction(
@@ -751,6 +752,7 @@ fn calculate_product(
 
         // let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
 
+        // The ν = 3 term of Eq (11) in the paper
         let mut out = [
             product.symmetric_contractions_contractions_0_u_matrix_3,
             x,
@@ -769,6 +771,8 @@ fn calculate_product(
         // let loop_times = 2;
 
         {
+            // The ν = 2 term of Eq (11) in the paper
+
             // let i = 0;
 
             /*
@@ -778,28 +782,23 @@ fn calculate_product(
             )];
             */
 
-            let z__ = &y; // [num_k, num_i]
-
-            // weight.print()?; // [128, num_a, num_k] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
-
-            let c_tensor = {
-                let tensordot = [z__, product.symmetric_contractions_contractions_0_weights_0]
-                    .einsum("mc,αam->αac", engine)?;
-                [
-                    &tensordot,
-                    product.symmetric_contractions_contractions_0_u_matrix_2,
-                ]
-                .einsum("αac,aβγ->βγαc", engine)? // ~tensordot_1
-            };
+            let c_tensor = [
+                product.symmetric_contractions_contractions_0_u_matrix_2,
+                product.symmetric_contractions_contractions_0_weights_0,
+                y,
+            ]
+            .einsum("αδγ,βα8,8i->δγβi", engine)?;
 
             let c_tensor = c_tensor.add(&out, engine)?;
 
             // print(contract_features.code)
             // It's just an einsum
-            out = [x, &c_tensor].einsum("cba,cdba->dba", engine)?;
+            out = [&c_tensor, x].einsum("cdki,cki->dki", engine)?;
         }
 
         {
+            // The ν = 1 term of the Eq (11) in the paper
+
             // let i = 1;
 
             /*
@@ -809,19 +808,12 @@ fn calculate_product(
             )];
             */
 
-            let z__ = &y; // [num_k, num_i]
-
-            // weight.print()?; // [128, num_a, num_k] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
-
-            let c_tensor = {
-                let tensordot = [z__, product.symmetric_contractions_contractions_0_weights_1]
-                    .einsum("mc,αam->αac", engine)?;
-                [
-                    &tensordot,
-                    product.symmetric_contractions_contractions_0_u_matrix_1,
-                ]
-                .einsum("αac,aβ->βαc", engine)? // ~tensordot_1
-            };
+            let c_tensor = [
+                product.symmetric_contractions_contractions_0_u_matrix_1,
+                product.symmetric_contractions_contractions_0_weights_1,
+                y,
+            ]
+            .einsum("αγ,βα8,8i->γβi", engine)?;
 
             let c_tensor = c_tensor.add(&out, engine)?;
 
@@ -844,6 +836,7 @@ fn calculate_product(
 
     // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
 
+    // The first term of the RHS of Eq. (12) in the paper
     let result = {
         let weight = product.linear_weight.reshape(&[num_k_, num_k_], engine)?;
 
