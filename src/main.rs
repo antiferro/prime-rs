@@ -2,16 +2,16 @@ mod real_spherical_harmonics;
 mod xyz;
 
 use std::collections::HashMap;
+use std::error::Error;
 
 use antiferro_pretty::Pretty;
-use std::error::Error;
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
 use tenferro_runtime::{CoreOps, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
-use crate::real_spherical_harmonics::real_spherical_harmonics;
-use crate::xyz::read_xyz_file;
+use real_spherical_harmonics::real_spherical_harmonics;
+use xyz::read_xyz_file;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
