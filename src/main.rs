@@ -286,11 +286,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         let num_nodes = model.node_embedding_linear_weight.shape()[0] / model.num_k;
         let weight = model
             .node_embedding_linear_weight
-            .reshape(&[num_nodes, model.num_k], &mut engine)?; // [num_nodes, num_k]
+            .reshape(&[num_nodes, model.num_k], &mut engine)?; // [num_nodes, num_k] // ??? in the paper
 
         let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_k, num_i]
 
-        let a = [&a, &weight].einsum("mc,nm->nc", &mut engine)?; // [num_nodes, num_i]
+        let a = [&a, &weight].einsum("ki,nk->ni", &mut engine)?; // [num_nodes, num_i] // ??? in the paper
 
         // The calculation was simple than I expected
         (a, num_nodes)
@@ -358,8 +358,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         (
             num_e,
             Tensor::from_vec_col_major(vec![num_e, 2], edge_index_colmaj)?,
-            Tensor::from_vec_col_major(vec![1, num_e], lengths_colmaj)?,
-            Tensor::from_vec_col_major(vec![3, num_e], vectors_colmaj)?,
+            Tensor::from_vec_col_major(vec![1, num_e], lengths_colmaj)?, // [1, num_e]; regular r in the paper
+            Tensor::from_vec_col_major(vec![3, num_e], vectors_colmaj)?, // [3, num_e]; bold r in the paper
         )
     };
     // num_e: N_edges in the paper
@@ -411,23 +411,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     }; // [num_y, num_e]; Y in the paper
 
     // ---- port edge_feats ----
+    // Probably ref. [29] in the paper; I haven't read it yet though.
+
+    let num_b = 10; // N_basis in the paper
 
     let edge_feats = {
         let radial = {
-            let num_basis = 10;
-
             let a = Tensor::from_vec_col_major(
-                vec![num_basis, 1],
-                (1..(num_basis as i32 + 1)).map(f64::from).collect(),
+                vec![num_b, 1],
+                (1..(num_b as i32 + 1)).map(f64::from).collect(),
             )?
-            .scale_real(std::f64::consts::PI / model.r_max, &mut engine)?; // [num_basis, 1]
+            .scale_real(std::f64::consts::PI / model.r_max, &mut engine)?; // [num_b, 1]
 
-            let a = a.mul(&lengths, &mut engine)?; // [num_basis, num_e]
+            let a = a.mul(&lengths, &mut engine)?; // [num_b, num_e]
 
             a.sin(&mut engine)?
                 .div(&lengths, &mut engine)?
                 .scale_real((2.0 / model.r_max).sqrt(), &mut engine)?
-        }; // [num_basis, num_e]
+        }; // [num_b, num_e]
 
         let fcut = {
             // TODO: In mace-torch, there is `x < r_max`.
@@ -462,7 +463,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }; // [1, num_e]
 
         radial.mul(&fcut, &mut engine)?
-    }; // [num_basis, num_e]
+    }; // [num_b, num_e] // R in the paper
+
+    println!("num_k: {}", model.num_k);
+    println!("num_b: {}", num_b);
+    println!("num_i: {}", num_i); // Depends on .xyz.
+    println!("num_e: {}", num_e); // Depends on .xyz.
 
     // ---- Port 'Interaction' and 'Product' ----
     // Eq. (12) in the paper
@@ -486,6 +492,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             &model,
         )?;
 
+        // node_feats.print()?; // [16, 128, num_i]
+        // sc.print()?; // [128, num_i]
+
         let node_feats = calculate_product(
             &node_feats,
             &node_attrs,
@@ -494,6 +503,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             &sc,
             product,
         )?;
+
+        node_feats.print()?; // [128, num_i]
 
         node_feats_ = node_feats.duplicate()?; // TODO it's just a workaround
 
@@ -1014,7 +1025,7 @@ fn calculate_interaction(
 
     // ==== 2026-12-04 ====
 
-    // edge_feats [num_basis, num_e]
+    // edge_feats [num_b, num_e]; R in the paper
     let x = [edge_feats, &w0].einsum("be,αb->αe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
@@ -1083,7 +1094,7 @@ fn calculate_interaction(
 
     let mji = {
         let x1 = x;
-        let x2 = edge_attrs; // called "y" in Python e3nn source
+        let x2 = edge_attrs; // called "y" in Python e3nn source; Y in the paper
         let w = tp_weights; // called "real_weight" in Python e3nn source
 
         // [] is <colmaj> order in the comments below
@@ -1136,6 +1147,8 @@ fn calculate_interaction(
         // ~ reshape_10 [1, 130]
         // let a0_ = a0.reshape(&[1, 1, num_e], engine)?;
         // ~ reshape_4 [1, 1, 130]
+        // The 1 is probaly:
+        // - l=0, m=0
 
         let a1 = x2.slice(
             SliceConfig {
@@ -1149,6 +1162,10 @@ fn calculate_interaction(
         // ~ getitem_6 [3, 130]
         let a1_ = a1.reshape(&[3, 1, num_e], engine)?;
         // ~ reshape_5 [3, 1, 130]
+        // The 3 is probably:
+        // - l=1, m=-1
+        // - l=1, m=0
+        // - l=1, m=1
 
         let a2 = x2.slice(
             SliceConfig {
@@ -1162,6 +1179,12 @@ fn calculate_interaction(
         // ~ getitem_7 [5, 130]
         let a2_ = a2.reshape(&[5, 1, num_e], engine)?;
         // ~ reshape_6 [5, 1, 130]
+        // The 5 is probably:
+        // - l=2, m=-2
+        // - l=2, m=-1
+        // - l=2, m=0
+        // - l=2, m=1
+        // - l=2, m=2
 
         let a3 = x2.slice(
             SliceConfig {
@@ -1175,6 +1198,14 @@ fn calculate_interaction(
         // ~ getitem_8 [7, 130]
         let a3_ = a3.reshape(&[7, 1, num_e], engine)?;
         // ~ reshape_7 [7, 1, 130]
+        // The 7 is probably:
+        // - l=3, m=-3
+        // - l=3, m=-2
+        // - l=3, m=-1
+        // - l=3, m=0
+        // - l=3, m=1
+        // - l=3, m=2
+        // - l=3, m=3
 
         // ~~~~ slices of w ~~~~
 
@@ -1267,6 +1298,7 @@ fn calculate_interaction(
         Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [2048, num_e]
     };
     // Finally I have mji
+    // ??? in the paper? The name `mji` implies it's Eq. (11)?
 
     // ==== 2026-11-11 ====
 
