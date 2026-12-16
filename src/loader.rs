@@ -32,16 +32,16 @@ pub struct Interaction<'a> {
 
 impl<'a> Interaction<'a> {
     #[rustfmt::skip]
-    fn new(model: &'a HashMap<String, Tensor>, i: usize) -> Result<Self, Box<dyn Error>> {
+    fn new(tensors: &'a HashMap<String, Tensor>, i: usize) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
-            skip_tp_weight:                get_tensor(model, &format!("interactions.{i}.skip_tp.weight"               ))?,
-            linear_up_weight:              get_tensor(model, &format!("interactions.{i}.linear_up.weight"             ))?,
-            conv_tp_weights_layer0_weight: get_tensor(model, &format!("interactions.{i}.conv_tp_weights.layer0.weight"))?,
-            conv_tp_weights_layer1_weight: get_tensor(model, &format!("interactions.{i}.conv_tp_weights.layer1.weight"))?,
-            conv_tp_weights_layer2_weight: get_tensor(model, &format!("interactions.{i}.conv_tp_weights.layer2.weight"))?,
-            conv_tp_weights_layer3_weight: get_tensor(model, &format!("interactions.{i}.conv_tp_weights.layer3.weight"))?,
-            linear_weight:                 get_tensor(model, &format!("interactions.{i}.linear.weight"                ))?,
-            avg_num_neighbors:             get_tensor(model, &format!("interactions.{i}.avg_num_neighbors"            ))?,
+            skip_tp_weight:                get_tensor(tensors, &format!("interactions.{i}.skip_tp.weight"               ))?,
+            linear_up_weight:              get_tensor(tensors, &format!("interactions.{i}.linear_up.weight"             ))?,
+            conv_tp_weights_layer0_weight: get_tensor(tensors, &format!("interactions.{i}.conv_tp_weights.layer0.weight"))?,
+            conv_tp_weights_layer1_weight: get_tensor(tensors, &format!("interactions.{i}.conv_tp_weights.layer1.weight"))?,
+            conv_tp_weights_layer2_weight: get_tensor(tensors, &format!("interactions.{i}.conv_tp_weights.layer2.weight"))?,
+            conv_tp_weights_layer3_weight: get_tensor(tensors, &format!("interactions.{i}.conv_tp_weights.layer3.weight"))?,
+            linear_weight:                 get_tensor(tensors, &format!("interactions.{i}.linear.weight"                ))?,
+            avg_num_neighbors:             get_tensor(tensors, &format!("interactions.{i}.avg_num_neighbors"            ))?,
         })
     }
 }
@@ -68,20 +68,20 @@ pub struct Product<'a> {
 
 impl<'a> Product<'a> {
     #[rustfmt::skip]
-    fn new(model: &'a HashMap<String, Tensor>, i: usize) -> Result<Self, Box<dyn Error>> {
+    fn new(tensors: &'a HashMap<String, Tensor>, i: usize) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
-            symmetric_contractions_contractions_0_u_matrix_1:  get_tensor(model, &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_1" ))?,
-            symmetric_contractions_contractions_0_u_matrix_2:  get_tensor(model, &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_2" ))?,
-            symmetric_contractions_contractions_0_u_matrix_3:  get_tensor(model, &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_3" ))?,
-            symmetric_contractions_contractions_0_weights_max: get_tensor(model, &format!("products.{i}.symmetric_contractions.contractions.0.weights_max"))?,
-            symmetric_contractions_contractions_0_weights_0:   get_tensor(model, &format!("products.{i}.symmetric_contractions.contractions.0.weights.0"  ))?,
-            symmetric_contractions_contractions_0_weights_1:   get_tensor(model, &format!("products.{i}.symmetric_contractions.contractions.0.weights.1"  ))?,
-            linear_weight:                                     get_tensor(model, &format!("products.{i}.linear.weight"                                    ))?,
+            symmetric_contractions_contractions_0_u_matrix_1:  get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_1" ))?,
+            symmetric_contractions_contractions_0_u_matrix_2:  get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_2" ))?,
+            symmetric_contractions_contractions_0_u_matrix_3:  get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_3" ))?,
+            symmetric_contractions_contractions_0_weights_max: get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.weights_max"))?,
+            symmetric_contractions_contractions_0_weights_0:   get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.weights.0"  ))?,
+            symmetric_contractions_contractions_0_weights_1:   get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.weights.1"  ))?,
+            linear_weight:                                     get_tensor(tensors, &format!("products.{i}.linear.weight"                                    ))?,
         })
     }
 }
 
-pub struct Model_<'a> {
+pub struct Model<'a> {
     // Cutoff
     pub r_max: f64,
 
@@ -123,20 +123,20 @@ pub struct Model_<'a> {
     pub num_k: usize, // N_channels in the paper.
 }
 
-impl<'a> Model_<'a> {
-    pub fn new(model: &'a HashMap<String, Tensor>) -> Result<Self, Box<dyn Error>> {
-        let atomic_numbers = get_tensor(model, "atomic_numbers")?;
+impl<'a> Model<'a> {
+    pub fn new(tensors: &'a HashMap<String, Tensor>) -> Result<Self, Box<dyn Error>> {
+        let atomic_numbers = get_tensor(tensors, "atomic_numbers")?;
 
-        let num_interactions = *get_tensor(model, "num_interactions")?.get::<i64>(&[])? as usize;
+        let num_interactions = *get_tensor(tensors, "num_interactions")?.get::<i64>(&[])? as usize;
 
         let mut interactions = Vec::new();
         for i in 0..num_interactions {
-            interactions.push(Interaction::new(model, i)?)
+            interactions.push(Interaction::new(tensors, i)?)
         }
 
         let mut products = Vec::new();
         for i in 0..num_interactions {
-            products.push(Product::new(model, i)?)
+            products.push(Product::new(tensors, i)?)
         }
 
         let num_k = *atomic_numbers
@@ -145,19 +145,19 @@ impl<'a> Model_<'a> {
             .ok_or("failed to obtain num_k")?;
 
         Ok(Self {
-            r_max: *get_tensor(model, "r_max")?.get(&[])?,
-            p: *get_tensor(model, "radial_embedding.cutoff_fn.p")?.get(&[])?,
+            r_max: *get_tensor(tensors, "r_max")?.get(&[])?,
+            p: *get_tensor(tensors, "radial_embedding.cutoff_fn.p")?.get(&[])?,
 
             atomic_numbers,
-            atomic_energies: get_tensor(model, "atomic_energies_fn.atomic_energies")?,
-            node_embedding_linear_weight: get_tensor(model, "node_embedding.linear.weight")?,
+            atomic_energies: get_tensor(tensors, "atomic_energies_fn.atomic_energies")?,
+            node_embedding_linear_weight: get_tensor(tensors, "node_embedding.linear.weight")?,
             interactions,
             products,
-            readouts_0_linear_weight: get_tensor(model, "readouts.0.linear.weight")?,
-            readouts_1_linear_1_weight: get_tensor(model, "readouts.1.linear_1.weight")?,
-            readouts_1_linear_2_weight: get_tensor(model, "readouts.1.linear_2.weight")?,
-            scale: get_tensor(model, "scale_shift.scale")?,
-            shift: get_tensor(model, "scale_shift.shift")?,
+            readouts_0_linear_weight: get_tensor(tensors, "readouts.0.linear.weight")?,
+            readouts_1_linear_1_weight: get_tensor(tensors, "readouts.1.linear_1.weight")?,
+            readouts_1_linear_2_weight: get_tensor(tensors, "readouts.1.linear_2.weight")?,
+            scale: get_tensor(tensors, "scale_shift.scale")?,
+            shift: get_tensor(tensors, "scale_shift.shift")?,
 
             num_k,
         })
