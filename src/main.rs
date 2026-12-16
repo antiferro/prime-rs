@@ -572,7 +572,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ---- The readout layer ----
 
-    {
+    let node_es_list = {
         let mut node_es_list = {
             let mut node_es_list = Vec::new();
             let x = Tensor::zeros(DType::F64, vec![num_config_atoms])?;
@@ -667,7 +667,41 @@ fn main() -> Result<(), Box<dyn Error>> {
 
             x
         };
-    }
+
+        // I don't implement the `hasattr(self, "num_heads")` condition at this point
+        // print(self._compiled_main.code) again
+        let b = {
+            let x = &x;
+            let w = &model[&format!("readouts.1.linear_2.weight")]; // [16]
+
+            let tensordot = [&x, &w].einsum("βα,β->α", &mut engine)?;
+
+            let magic_number = 0.25; // looks less complex magick number TODO
+            let mul = tensordot.scale_real(magic_number, &mut engine)?;
+
+            mul.print()?;
+            // ok
+
+            mul
+        };
+
+        node_es_list.push(b);
+
+        node_es_list;
+    };
+
+    let node_feats_list = {
+        let mut vec = Vec::new();
+        for node_feats in &node_feats_list {
+            vec.push(node_feats);
+        }
+        vec
+    }; // TODO my code is not good. there should be a better way. I should learn Rust more
+
+    let node_feats_out = Tensor::concatenate(&node_feats_list, 0, &mut engine)?;
+    println!("node_feats_out");
+    node_feats_out.print()?;
+    // ok
 
     Ok(())
 }
