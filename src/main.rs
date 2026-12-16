@@ -687,7 +687,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         node_es_list.push(b);
 
-        node_es_list;
+        node_es_list
     };
 
     let node_feats_list = {
@@ -702,6 +702,33 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("node_feats_out");
     node_feats_out.print()?;
     // ok
+
+    let node_es_list = {
+        let mut vec = Vec::new();
+        for node_es in &node_es_list {
+            // node_es // [num_config_atoms]
+            let node_es = node_es.reshape(&[num_config_atoms, 1], &mut engine)?;
+            vec.push(node_es);
+        }
+        vec
+    }; // TODO
+    let node_es_list = {
+        let mut vec = Vec::new();
+        for node_es in &node_es_list {
+            vec.push(node_es);
+        }
+        vec
+    }; // TODO
+
+    let node_inter_es = {
+        let x = Tensor::concatenate(&node_es_list, 1, &mut engine)?; // stack
+
+        let x = x.reduce_sum(Some(&[1isize]), &mut engine)?;
+        x.print()?;
+        // ok
+        //
+        x
+    };
 
     Ok(())
 }
