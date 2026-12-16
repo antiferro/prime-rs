@@ -122,8 +122,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         Tensor::from_vec_col_major(vec![num_config_atoms], colmaj)?
     }; // [num_config_atoms]
 
-    let num_model_atoms = model_.atomic_numbers.shape()[0];
-
     let node_attrs = {
         // TODO: Consider using tenferro `scatter`.
 
@@ -139,8 +137,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
 
-        Tensor::from_vec_col_major(vec![num_model_atoms, num_config_atoms], colmaj)?
-    }; // [num_model_atoms, num_config_atoms]
+        Tensor::from_vec_col_major(vec![model_.num_k, num_config_atoms], colmaj)?
+    }; // [num_k, num_config_atoms]
 
     // ==== 2026-11-27 ====
 
@@ -288,12 +286,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     // ==== 2026-11-29 ====
 
     let (node_feats, num_nodes) = {
-        let num_nodes = model_.node_embedding_linear_weight.shape()[0] / num_model_atoms;
+        let num_nodes = model_.node_embedding_linear_weight.shape()[0] / model_.num_k;
         let weight = model_
             .node_embedding_linear_weight
-            .reshape(&[num_nodes, num_model_atoms], &mut engine)?; // [num_nodes, num_model_atoms]
+            .reshape(&[num_nodes, model_.num_k], &mut engine)?; // [num_nodes, num_k]
 
-        let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_model_atoms, num_config_atoms]
+        let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_k, num_config_atoms]
 
         let a = [&a, &weight].einsum("mc,nm->nc", &mut engine)?; // [num_nodes, num_config_atoms]
 
@@ -474,7 +472,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut node_feats_ = node_feats;
 
-    for (interaction, product) in zip(model_.interactions, model_.products) {
+    for (interaction, product) in zip(&model_.interactions, &model_.products) {
         let (node_feats, sc) = calculate_interaction(
             &node_feats_,
             &mut engine,
@@ -485,8 +483,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             &edge_attrs,
             num_config_atoms,
             &node_attrs,
-            num_model_atoms,
             &interaction,
+            &model_,
         )?;
 
         let node_feats = calculate_product(
@@ -736,7 +734,7 @@ fn calculate_product(
 
     let node_feats = {
         let x = &node_feats; // [16, 128, num_config_atoms]
-        let y = &node_attrs; // [num_model_atoms, num_config_atoms]
+        let y = &node_attrs; // [num_k, num_config_atoms]
 
         /*
         println!("x");
@@ -805,9 +803,9 @@ fn calculate_product(
             )];
             */
 
-            let z__ = &y; // [num_model_atoms, num_config_atoms]
+            let z__ = &y; // [num_k, num_config_atoms]
 
-            // weight.print()?; // [128, num_a, num_model_atoms] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
+            // weight.print()?; // [128, num_a, num_k] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
 
             let c_tensor = {
                 let tensordot = [z__, product.symmetric_contractions_contractions_0_weights_0]
@@ -836,9 +834,9 @@ fn calculate_product(
             )];
             */
 
-            let z__ = &y; // [num_model_atoms, num_config_atoms]
+            let z__ = &y; // [num_k, num_config_atoms]
 
-            // weight.print()?; // [128, num_a, num_model_atoms] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
+            // weight.print()?; // [128, num_a, num_k] where num_a is 4 for i=0 and 1 for i=1, at least for MACE-MP-0a-small.
 
             let c_tensor = {
                 let tensordot = [z__, product.symmetric_contractions_contractions_0_weights_1]
@@ -906,8 +904,8 @@ fn calculate_interaction(
     edge_attrs: &Tensor,
     num_config_atoms: usize,
     node_attrs: &Tensor,
-    num_model_atoms: usize,
     interaction: &Interaction,
+    model_: &Model_,
 ) -> Result<(Tensor, Tensor), Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -935,7 +933,7 @@ fn calculate_interaction(
         // let x1_ = x1.reshape(&[1, 128, num_config_atoms], engine); // useless
         // ~ reshape_3
 
-        let x2 = node_attrs; // [num_model_atoms(89), num_config_atoms]
+        let x2 = node_attrs; // [num_k(89), num_config_atoms]
         // ~ broadcast_to_1
         // ~ reshape_1
         // ~ reshape_7
@@ -943,11 +941,11 @@ fn calculate_interaction(
         // let x2_ = x2.reshape(&[1, 89, num_config_atoms], engine); // useless
         // ~ reshape_4
 
-        let w = interaction.skip_tp_weight; // [16384*num_model_atoms (1458176)]
+        let w = interaction.skip_tp_weight; // [16384*num_k (1458176)]
         // ~ reshape_2
         // ~ getitem_4
 
-        let w_ = w.reshape(&[128, num_model_atoms, 128], engine)?;
+        let w_ = w.reshape(&[128, model_.num_k, 128], engine)?;
         // ~ reshape_5
 
         /*

@@ -119,10 +119,14 @@ pub struct Model_<'a> {
     // Other models have different situation. I havent tested other models than mace-mp-0a-small at this point
     pub scale: &'a Tensor,
     pub shift: &'a Tensor,
+
+    pub num_k: usize, // N_channels in the paper.
 }
 
 impl<'a> Model_<'a> {
     pub fn new(model: &'a HashMap<String, Tensor>) -> Result<Self, Box<dyn Error>> {
+        let atomic_numbers = get_tensor(model, "atomic_numbers")?;
+
         let num_interactions = *get_tensor(model, "num_interactions")?.get::<i64>(&[])? as usize;
 
         let mut interactions = Vec::new();
@@ -135,11 +139,16 @@ impl<'a> Model_<'a> {
             products.push(Product::new(model, i)?)
         }
 
+        let num_k = *atomic_numbers
+            .shape()
+            .first()
+            .ok_or("failed to obtain num_k")?;
+
         Ok(Self {
             r_max: *get_tensor(model, "r_max")?.get(&[])?,
             p: *get_tensor(model, "radial_embedding.cutoff_fn.p")?.get(&[])?,
 
-            atomic_numbers: get_tensor(model, "atomic_numbers")?,
+            atomic_numbers,
             atomic_energies: get_tensor(model, "atomic_energies_fn.atomic_energies")?,
             node_embedding_linear_weight: get_tensor(model, "node_embedding.linear.weight")?,
             interactions,
@@ -149,6 +158,8 @@ impl<'a> Model_<'a> {
             readouts_1_linear_2_weight: get_tensor(model, "readouts.1.linear_2.weight")?,
             scale: get_tensor(model, "scale_shift.scale")?,
             shift: get_tensor(model, "scale_shift.shift")?,
+
+            num_k,
         })
     }
 }
