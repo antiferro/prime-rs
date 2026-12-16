@@ -320,12 +320,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The result forces and energy should not change.
 
     // TODO: some xyz files have pbc (periodic boundary condition)
-    let (num_edges, edge_index, lengths, vectors) = {
+    let (num_e, edge_index, lengths, vectors) = {
         let mut indices1 = Vec::new();
         let mut indices2 = Vec::new();
         let mut lengths_colmaj = Vec::new();
         let mut vectors_colmaj = Vec::new();
-        let mut num_edges = 0;
+        let mut num_e = 0;
 
         for (index1, atom1) in molecule.atoms.iter().enumerate() {
             for (index2, atom2) in molecule.atoms.iter().enumerate() {
@@ -349,7 +349,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 vectors_colmaj.push(delta_x);
                 vectors_colmaj.push(delta_y);
                 vectors_colmaj.push(delta_z);
-                num_edges += 1;
+                num_e += 1;
             }
         }
 
@@ -358,20 +358,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         edge_index_colmaj.append(&mut indices2);
 
         (
-            num_edges,
-            Tensor::from_vec_col_major(vec![num_edges, 2], edge_index_colmaj)?,
-            Tensor::from_vec_col_major(vec![1, num_edges], lengths_colmaj)?,
-            Tensor::from_vec_col_major(vec![3, num_edges], vectors_colmaj)?,
+            num_e,
+            Tensor::from_vec_col_major(vec![num_e, 2], edge_index_colmaj)?,
+            Tensor::from_vec_col_major(vec![1, num_e], lengths_colmaj)?,
+            Tensor::from_vec_col_major(vec![3, num_e], vectors_colmaj)?,
         )
     };
+    // num_e: N_edges in the paper
 
-    // [num_edges, 2]
+    // [num_e, 2]
     // edge_index.print()?;
 
-    // [1, num_edges]
+    // [1, num_e]
     // lengths.print()?;
 
-    // [3, num_edges]
+    // [3, num_e]
     // vectors.print()?;
 
     // The reference implemantation (pytorch mace) with mace-mp-0a-small.model
@@ -383,7 +384,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let edge_attrs = {
         let mut colmaj_sci = Vec::new();
-        for node_index in 0..num_edges {
+        for node_index in 0..num_e {
             let x = *vectors.get::<f64>(&[0, node_index])?;
             let y = *vectors.get::<f64>(&[1, node_index])?;
             let z = *vectors.get::<f64>(&[2, node_index])?;
@@ -408,8 +409,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             colmaj_sci.push(real_spherical_harmonics(3, 2, theta, phi));
             colmaj_sci.push(real_spherical_harmonics(3, 3, theta, phi));
         }
-        Tensor::from_vec_col_major(vec![num_y, num_edges], colmaj_sci)?
-    }; // [num_y, num_edges]
+        Tensor::from_vec_col_major(vec![num_y, num_e], colmaj_sci)?
+    }; // [num_y, num_e]; Y in the paper
 
     // ---- port edge_feats ----
 
@@ -423,12 +424,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             )?
             .scale_real(std::f64::consts::PI / model.r_max, &mut engine)?; // [num_basis, 1]
 
-            let a = a.mul(&lengths, &mut engine)?; // [num_basis, num_edges]
+            let a = a.mul(&lengths, &mut engine)?; // [num_basis, num_e]
 
             a.sin(&mut engine)?
                 .div(&lengths, &mut engine)?
                 .scale_real((2.0 / model.r_max).sqrt(), &mut engine)?
-        }; // [num_basis, num_edges]
+        }; // [num_basis, num_e]
 
         let fcut = {
             // TODO: In mace-torch, there is `x < r_max`.
@@ -460,10 +461,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .scale_real(model.p * (model.p + 1.0) / 2.0, &mut engine)?,
                     &mut engine,
                 )?
-        }; // [1, num_edges]
+        }; // [1, num_e]
 
         radial.mul(&fcut, &mut engine)?
-    }; // [num_basis, num_edges]
+    }; // [num_basis, num_e]
 
     // ---- Port 'Interaction' and 'Product' ----
 
@@ -478,7 +479,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             num_nodes,
             &edge_feats,
             &edge_index,
-            num_edges,
+            num_e,
             &edge_attrs,
             num_i,
             &node_attrs,
@@ -899,7 +900,7 @@ fn calculate_interaction(
     num_nodes: usize,
     edge_feats: &Tensor,
     edge_index: &Tensor,
-    num_edges: usize,
+    num_e: usize,
     edge_attrs: &Tensor,
     num_i: usize,
     node_attrs: &Tensor,
@@ -1011,7 +1012,7 @@ fn calculate_interaction(
 
     // ==== 2026-12-04 ====
 
-    // edge_feats [num_basis, num_edges]
+    // edge_feats [num_basis, num_e]
     let x = [edge_feats, &w0].einsum("be,αb->αe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
@@ -1047,12 +1048,12 @@ fn calculate_interaction(
         let edge_index_0 = edge_index.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![num_edges, 1],
+                limits: vec![num_e, 1],
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [num_edges(130), 1]
-        // It should have been num_edges, not num_nodes!
+        )?; // [num_e(130), 1]
+        // It should have been num_e, not num_nodes!
 
         for i in edge_index_0.as_slice::<i32>()? {
             // The "slice" in the above line (Rust slice) and
@@ -1069,7 +1070,7 @@ fn calculate_interaction(
             colmaj.extend_from_slice(b.as_slice::<f64>()?);
         }
 
-        Tensor::from_vec_col_major(vec![num_fnodes, num_edges], colmaj)? // [num_fnodes(128), num_edges(130)]
+        Tensor::from_vec_col_major(vec![num_fnodes, num_e], colmaj)? // [num_fnodes(128), num_e(130)]
     };
 
     // put `print(self._compiled_main_left_right.code) in `forward`
@@ -1114,7 +1115,7 @@ fn calculate_interaction(
         // ~ broatcast_to_2 [512, 130]
         // ~ reshape_2 [512, 130]
 
-        // num_edges = 130 in this example
+        // num_e = 130 in this example
 
         // getitem_4 = 128
 
@@ -1123,7 +1124,7 @@ fn calculate_interaction(
         let a0 = x2.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![1, num_edges],
+                limits: vec![1, num_e],
                 strides: vec![1, 1],
             },
             engine,
@@ -1131,46 +1132,46 @@ fn calculate_interaction(
         // [1, 130]
         // ~ getitem_5 [1, 130]
         // ~ reshape_10 [1, 130]
-        // let a0_ = a0.reshape(&[1, 1, num_edges], engine)?;
+        // let a0_ = a0.reshape(&[1, 1, num_e], engine)?;
         // ~ reshape_4 [1, 1, 130]
 
         let a1 = x2.slice(
             SliceConfig {
                 starts: vec![1, 0],
-                limits: vec![4, num_edges],
+                limits: vec![4, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
         // [3, 130]
         // ~ getitem_6 [3, 130]
-        let a1_ = a1.reshape(&[3, 1, num_edges], engine)?;
+        let a1_ = a1.reshape(&[3, 1, num_e], engine)?;
         // ~ reshape_5 [3, 1, 130]
 
         let a2 = x2.slice(
             SliceConfig {
                 starts: vec![4, 0],
-                limits: vec![9, num_edges],
+                limits: vec![9, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
         // [5, 130]
         // ~ getitem_7 [5, 130]
-        let a2_ = a2.reshape(&[5, 1, num_edges], engine)?;
+        let a2_ = a2.reshape(&[5, 1, num_e], engine)?;
         // ~ reshape_6 [5, 1, 130]
 
         let a3 = x2.slice(
             SliceConfig {
                 starts: vec![9, 0],
-                limits: vec![16, num_edges],
+                limits: vec![16, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
         // [7, 130]
         // ~ getitem_8 [7, 130]
-        let a3_ = a3.reshape(&[7, 1, num_edges], engine)?;
+        let a3_ = a3.reshape(&[7, 1, num_e], engine)?;
         // ~ reshape_7 [7, 1, 130]
 
         // ~~~~ slices of w ~~~~
@@ -1178,53 +1179,53 @@ fn calculate_interaction(
         let b0 = w.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![128, num_edges],
+                limits: vec![128, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
         // [128, 130]
         // ~ getitem_9 [128, 130]
-        let b0_ = b0.reshape(&[1, 128, num_edges], engine)?;
+        let b0_ = b0.reshape(&[1, 128, num_e], engine)?;
         // ~ reshape_8 [1, 128, 130]
 
         let b1 = w.slice(
             SliceConfig {
                 starts: vec![128, 0],
-                limits: vec![256, num_edges],
+                limits: vec![256, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
         // [128, 130]
         // ~ getitem_10 [128, 130]
-        let b1_ = b1.reshape(&[1, 128, num_edges], engine)?;
+        let b1_ = b1.reshape(&[1, 128, num_e], engine)?;
         // ~ reshape_12 [1, 128, 130]
 
         let b2 = w.slice(
             SliceConfig {
                 starts: vec![256, 0],
-                limits: vec![384, num_edges],
+                limits: vec![384, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
         // [128, 130]
         // ~ getitem_11 [128, 130]
-        let b2_ = b2.reshape(&[1, 128, num_edges], engine)?;
+        let b2_ = b2.reshape(&[1, 128, num_e], engine)?;
         // ~ reshape_15 [1, 128, 130]
 
         let b3 = w.slice(
             SliceConfig {
                 starts: vec![384, 0],
-                limits: vec![512, num_edges],
+                limits: vec![512, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
         // [128, 130]
         // ~ getitem_12 [128, 130]
-        let b3_ = b3.reshape(&[1, 128, num_edges], engine)?;
+        let b3_ = b3.reshape(&[1, 128, num_e], engine)?;
         // ~ reshape_18 [1, 128, 130]
 
         // ~~~~ einsums ~~~~
@@ -1247,21 +1248,21 @@ fn calculate_interaction(
 
         let c0 = [&x1, &b0_].einsum("ac,bac->bac", engine)?;
         let c0 = [&c0, &a0].einsum("bac,bc->ac", engine)?;
-        let c0 = c0.reshape(&[128, num_edges], engine)?; // ~reshape_11
+        let c0 = c0.reshape(&[128, num_e], engine)?; // ~reshape_11
 
         let c1 = [&x1, &b1_].einsum("ac,bac->bac", engine)?;
         let c1 = [&c1, &a1_].einsum("cbd,acd->abd", engine)?;
-        let c1 = c1.reshape(&[384, num_edges], engine)?; // ~reshape_14
+        let c1 = c1.reshape(&[384, num_e], engine)?; // ~reshape_14
 
         let c2 = [&x1, &b2_].einsum("ac,bac->bac", engine)?;
         let c2 = [&c2, &a2_].einsum("cbd,acd->abd", engine)?;
-        let c2 = c2.reshape(&[640, num_edges], engine)?; // ~reshape_17
+        let c2 = c2.reshape(&[640, num_e], engine)?; // ~reshape_17
 
         let c3 = [&x1, &b3_].einsum("ac,bac->bac", engine)?;
         let c3 = [&c3, &a3_].einsum("cbd,acd->abd", engine)?;
-        let c3 = c3.reshape(&[896, num_edges], engine)?; // ~reshape_20
+        let c3 = c3.reshape(&[896, num_e], engine)?; // ~reshape_20
 
-        Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [2048, num_edges]
+        Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [2048, num_e]
     };
     // Finally I have mji
 
@@ -1272,8 +1273,8 @@ fn calculate_interaction(
     // (colmaj)
     // `message` [2048, num_i] is the return value of `mace.tools.scatter_sum`.
     // `scatter_sum` takes tensor arguments:
-    //  - `src=mji` [2048, num_edges(130)]
-    //  - `index=edge_index[1]` [num_edges(130)]
+    //  - `src=mji` [2048, num_e(130)]
+    //  - `index=edge_index[1]` [num_e(130)]
     //  - `dim=0`
     //  - `dim_size=node_feats.shape[0]`, which is num_i(12).
 
@@ -1283,15 +1284,15 @@ fn calculate_interaction(
         let index = edge_index.slice(
             SliceConfig {
                 starts: vec![0, 1],
-                limits: vec![num_edges, 2],
+                limits: vec![num_e, 2],
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [1, num_edges]
-        let index = index.reshape(&[num_edges], engine)?; // [num_edges]
+        )?; // [1, num_e]
+        let index = index.reshape(&[num_e], engine)?; // [num_e]
 
         /*
-        let index = index.broadcast_in_dim(&[2048, num_edges], &[1], engine)?; // [2048, num_edges]
+        let index = index.broadcast_in_dim(&[2048, num_e], &[1], engine)?; // [2048, num_e]
         println!("index");
         index.print()?;
         */
