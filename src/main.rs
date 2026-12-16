@@ -13,6 +13,25 @@ use tenferro_tensor::DType;
 use real_spherical_harmonics::real_spherical_harmonics;
 use xyz::read_xyz_file;
 
+// These magic numbers are obtained by putting `self._compiled_main.code` in e3nn's source code
+// with mace-mp-0a-small.model as the model.
+// I couldn't find a scalar Tensor with this value inside .safetensors.
+// I'm not sure what it is... TODO
+const MAGIC_9369: f64 = 9.369_146_112_448_268e-3;
+const MAGIC_8838: f64 = 8.838_834_764_831_845e-2;
+const MAGIC_1059: f64 = 1.059_997_880_006_36e-1;
+
+// I obtained it by modifying the Python o3nn code
+// 1. Go to e3nn/e3nn/math/_normalize_activation.py
+// 2. Add this line in `normalize2mom.forward`:
+//        print(f"\x1b[92m{self.cst=}\x1b[39m")
+// 3. Then go to the mace-torch repo (local copy), run `pip install --force-reinstall "e3nn @ path/to/e3nn-0.4.4"`
+// 4. run mace_eval_configs
+// 5. Now I obtain the number.
+// Again I couldn't find the number in the converted .model file (.safetensors file)
+// and I'm not sure what's perticularly special with this number... [TODO]
+const MAGIC_1679: f64 = 1.679_176_792_398_941_8;
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
 
@@ -335,11 +354,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let num_nodes = weight.shape()[0] / num_model_atoms;
         let weight = weight.reshape(&[num_nodes, num_model_atoms], &mut engine)?; // [num_nodes, num_model_atoms]
 
-        // This magic number, 0.105999788000636, is obtained by putting `self._compiled_main.code` in e3nn's source code
-        // with mace-mp-0a-small.model as the model.
-        // I couldn't find a scalar Tensor with this value inside .safetensors.
-        // I'm not sure what it is... TODO
-        let a = node_attrs.scale_real(0.105999788000636, &mut engine)?; // [num_model_atoms, num_config_atoms]
+        let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_model_atoms, num_config_atoms]
 
         let a = [&a, &weight].einsum("mc,nm->nc", &mut engine)?; // [num_nodes, num_config_atoms]
 
@@ -589,9 +604,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             // Read [*] below
             let tensordot = [x, w].einsum("βα,β->α", &mut engine)?; // [num_config_atoms]
 
-            // let magic_number = 0.088388347648318447; // This line causes clippy excessive_precision.
-            let magic_number = 0.088_388_347_648_318_45;
-            let b = tensordot.scale_real(magic_number, &mut engine)?; // [num_config_atoms]
+            let b = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [num_config_atoms]
 
             /*
             // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
@@ -620,9 +633,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
             let tensordot = [x, &w].einsum("βα,γβ->γα", &mut engine)?; // [16, num_config_atoms]
 
-            // let magic_number = 0.088388347648318447; // This line causes clippy excessive_precision.
-            let magic_number = 0.088_388_347_648_318_45;
-            let result = tensordot.scale_real(magic_number, &mut engine)?; // [16, num_config_atoms]
+            let result = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [16, num_config_atoms]
 
             // ok
 
@@ -640,9 +651,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
             // `act` is `normalize2mom` at least for the setup I'm testing
             // read comment after "==== 2026-12-04 ===="
-            let cst = 1.6791767923989418f64;
 
-            let x = a.silu(&mut engine)?.scale_real(cst, &mut engine)?;
+            let x = a.silu(&mut engine)?.scale_real(MAGIC_1679, &mut engine)?;
             // ok
 
             x
@@ -940,8 +950,7 @@ fn calculate_product_common(
     let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
 
     // Another magic number
-    // let a = node_feats.scale_real(0.088388347648318447, engine)?; // [num_nodes, num_config_atoms] // This line causes clippy excessive_precision.
-    let a = node_feats.scale_real(0.088_388_347_648_318_45, engine)?; // [num_nodes, num_config_atoms]
+    let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_nodes, num_config_atoms]
 
     let a = [&a, &weight].einsum("nc,fn->fc", engine)?; // [num_fnodes, num_config_atoms]
 
@@ -1011,9 +1020,7 @@ fn calculate_interaction(
         w.print()?;
         */
 
-        // let some_magic_number_from_reference_implementation = 0.0093691461124482678; // TODO // This line causes clippy excessive_precision.
-        let some_magic_number_from_reference_implementation = 0.009_369_146_112_448_268; // TODO
-        let mul = x2.scale_real(some_magic_number_from_reference_implementation, engine)?;
+        let mul = x2.scale_real(MAGIC_9369, engine)?;
 
         let z = [&mul, x1].einsum("bc,ac->abc", engine)?; // ~einsum_1
         let z = [&z, &w_].einsum("ψφα,βφψ->βα", engine)?; // [128, num_config_atoms] ~ tensordot
@@ -1072,25 +1079,13 @@ fn calculate_interaction(
 
     // ==== 2026-12-04 ====
 
-    // Yet another magic number...
-    // I obtained it by modifying the Python o3nn code
-    // 1. Go to e3nn/e3nn/math/_normalize_activation.py
-    // 2. Add this line in `normalize2mom.forward`:
-    //        print(f"\x1b[92m{self.cst=}\x1b[39m")
-    // 3. Then go to the mace-torch repo (local copy), run `pip install --force-reinstall "e3nn @ path/to/e3nn-0.4.4"`
-    // 4. run mace_eval_configs
-    // 5. Now I obtain the number.
-    // Again I couldn't find the number in the converted .model file (.safetensors file)
-    // and I'm not sure what's perticularly special with this number... [TODO]
-    let cst = 1.6791767923989418f64;
-
     // edge_feats [num_basis, num_edges]
     let x = [edge_feats, &w0].einsum("be,αb->αe", engine)?;
-    let x = x.silu(engine)?.scale_real(cst, engine)?;
+    let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
-    let x = x.silu(engine)?.scale_real(cst, engine)?;
+    let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let x = [&x, &w2].einsum("βe,γβ->γe", engine)?;
-    let x = x.silu(engine)?.scale_real(cst, engine)?;
+    let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let tp_weights = [&x, &w3].einsum("γe,δγ->δe", engine)?; // [num_δ, num_e]
     // correct up to here now.
 
@@ -1493,13 +1488,10 @@ fn calculate_interaction(
 
         // =-=-=-=-=-=-=
 
-        // let another_magic_number_again = 0.088388347648318447; // This line causes clippy excessive_precision.
-        let another_magic_number_again = 0.088_388_347_648_318_45;
-
-        let a0 = a0.scale_real(another_magic_number_again, engine)?;
-        let a1 = a1.scale_real(another_magic_number_again, engine)?;
-        let a2 = a2.scale_real(another_magic_number_again, engine)?;
-        let a3 = a3.scale_real(another_magic_number_again, engine)?;
+        let a0 = a0.scale_real(MAGIC_8838, engine)?;
+        let a1 = a1.scale_real(MAGIC_8838, engine)?;
+        let a2 = a2.scale_real(MAGIC_8838, engine)?;
+        let a3 = a3.scale_real(MAGIC_8838, engine)?;
 
         // =-=-=-=-=-=-=
 
