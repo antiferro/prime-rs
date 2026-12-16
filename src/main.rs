@@ -153,9 +153,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
     // (actually a colvec becomes a rowvec in PyTorch).
 
-    // model["atomic_energies_fn.atomic_energies"] [num_model_atoms]
-    let node_e0 = [&model["atomic_energies_fn.atomic_energies"], &node_attrs]
-        .einsum("m,mc->c", &mut engine)?; // [num_config_atoms]
+    let node_e0 = [model_.atomic_energies, &node_attrs].einsum("m,mc->c", &mut engine)?; // [num_config_atoms]
 
     // TODO: Consider using tenferro's `scatter` etc.
     // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.
@@ -289,9 +287,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     // ==== 2026-11-29 ====
 
     let (node_feats, num_nodes) = {
-        let weight = &model["node_embedding.linear.weight"]; // [num_nodes*num_model_atoms]
-        let num_nodes = weight.shape()[0] / num_model_atoms;
-        let weight = weight.reshape(&[num_nodes, num_model_atoms], &mut engine)?; // [num_nodes, num_model_atoms]
+        let num_nodes = model_.node_embedding_linear_weight.shape()[0] / num_model_atoms;
+        let weight = model_
+            .node_embedding_linear_weight
+            .reshape(&[num_nodes, num_model_atoms], &mut engine)?; // [num_nodes, num_model_atoms]
 
         let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_model_atoms, num_config_atoms]
 
@@ -302,8 +301,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     // ---- Port edge_attrs ----
-
-    let cutoff = *model["r_max"].get(&[])?;
 
     // In the reference implementation (PyTorch Mace)
     // the first item of the edge index is sorted
@@ -344,7 +341,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
                 let length = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
 
-                if length > cutoff {
+                if length > model_.r_max {
                     continue;
                 }
 
@@ -426,41 +423,43 @@ fn main() -> Result<(), Box<dyn Error>> {
                 vec![num_basis, 1],
                 (1..(num_basis as i32 + 1)).map(f64::from).collect(),
             )?
-            .scale_real(std::f64::consts::PI / cutoff, &mut engine)?; // [num_basis, 1]
+            .scale_real(std::f64::consts::PI / model_.r_max, &mut engine)?; // [num_basis, 1]
 
             let a = a.mul(&lengths, &mut engine)?; // [num_basis, num_edges]
 
             a.sin(&mut engine)?
                 .div(&lengths, &mut engine)?
-                .scale_real((2.0 / cutoff).sqrt(), &mut engine)?
+                .scale_real((2.0 / model_.r_max).sqrt(), &mut engine)?
         }; // [num_basis, num_edges]
 
         let fcut = {
             // TODO: In mace-torch, there is `x < r_max`.
 
-            let p = *model["radial_embedding.cutoff_fn.p"].get::<f64>(&[])?;
-            let a = lengths.scale_real(1.0 / cutoff, &mut engine)?; // r / r_max
+            let a = lengths.scale_real(1.0 / model_.r_max, &mut engine)?; // r / r_max
 
             Tensor::from_vec_col_major(vec![], vec![1.0])?
                 .sub(
-                    &a.pow(&Tensor::from_vec_col_major(vec![], vec![p])?, &mut engine)?
-                        .scale_real((p + 1.0) * (p + 2.0) / 2.0, &mut engine)?,
+                    &a.pow(
+                        &Tensor::from_vec_col_major(vec![], vec![model_.p])?,
+                        &mut engine,
+                    )?
+                    .scale_real((model_.p + 1.0) * (model_.p + 2.0) / 2.0, &mut engine)?,
                     &mut engine,
                 )?
                 .add(
                     &a.pow(
-                        &Tensor::from_vec_col_major(vec![], vec![p + 1.0])?,
+                        &Tensor::from_vec_col_major(vec![], vec![model_.p + 1.0])?,
                         &mut engine,
                     )?
-                    .scale_real(p * (p + 2.0), &mut engine)?,
+                    .scale_real(model_.p * (model_.p + 2.0), &mut engine)?,
                     &mut engine,
                 )?
                 .sub(
                     &a.pow(
-                        &Tensor::from_vec_col_major(vec![], vec![p + 2.0])?,
+                        &Tensor::from_vec_col_major(vec![], vec![model_.p + 2.0])?,
                         &mut engine,
                     )?
-                    .scale_real(p * (p + 1.0) / 2.0, &mut engine)?,
+                    .scale_real(model_.p * (model_.p + 1.0) / 2.0, &mut engine)?,
                     &mut engine,
                 )?
         }; // [1, num_edges]
@@ -470,12 +469,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ---- Port 'Interaction' and 'Product' ----
 
-    let num_interactions = *model["num_interactions"].get::<i64>(&[])? as usize;
     let mut node_feats_list = Vec::new();
 
     let mut node_feats_ = node_feats;
 
-    for i in 0..num_interactions {
+    for i in 0..model_.num_interactions {
         let (node_feats, sc) = calculate_interaction(
             i,
             &model,
@@ -536,12 +534,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         {
             let x = &c; // [128, num_config_atoms] ~features
-            let w = &model["readouts.0.linear.weight"]; // [128]
 
             // .code returns tensors with shape-1 dimensions.
             // I don't implement it here because it doesn't change the computation
             // Read [*] below
-            let tensordot = [x, w].einsum("βα,β->α", &mut engine)?; // [num_config_atoms]
+            let tensordot = [x, model_.readouts_0_linear_weight].einsum("βα,β->α", &mut engine)?; // [num_config_atoms]
 
             let b = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [num_config_atoms]
 
@@ -567,8 +564,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         let a = {
             let x = &c; // [128, num_config_atoms] ~features
-            let w = &model["readouts.1.linear_1.weight"]; // [2048]
-            let w = w.reshape(&[16, 128], &mut engine)?; // ~reshape_3
+            let w = model_
+                .readouts_1_linear_1_weight
+                .reshape(&[16, 128], &mut engine)?; // ~reshape_3
 
             let tensordot = [x, &w].einsum("βα,γβ->γα", &mut engine)?; // [16, num_config_atoms]
 
@@ -601,9 +599,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         // print(self._compiled_main.code) again
         let b = {
             let x = &x;
-            let w = &model["readouts.1.linear_2.weight"]; // [16]
 
-            let tensordot = [&x, &w].einsum("βα,β->α", &mut engine)?;
+            let tensordot =
+                [&x, &model_.readouts_1_linear_2_weight].einsum("βα,β->α", &mut engine)?;
 
             let magic_number = 0.25; // looks less complex magick number TODO
             let mul = tensordot.scale_real(magic_number, &mut engine)?;
@@ -662,18 +660,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // node_inter_es is a result of `self.scale_shift`.
     // `self.scale_shift` is an instance of `mace.modules.blocks.ScaleShiftBlock`.
 
-    // `self.scale` and `self.shift` are just 0D tensors (scalars).
-    // at least for the setup I'm testing,
-    // `node_heads` (`head` as the arguments of `ScaleShiftBlock.forward`)
-    // is just a zero-vector with shape [num_config_atoms].
-    // so `self.scale[head]` is effectively just broadcasting the
-    // values of `scale` and `shift` to the shape [num_config_atoms]
-    // Other models have different situation. I havent tested other models than mace-mp-0a-small at this point
-
     // effectively it's linear transformation
-    let node_inter_es = model["scale_shift.scale"]
+    let node_inter_es = model_
+        .scale
         .mul(&node_inter_es, &mut engine)?
-        .add(&model["scale_shift.shift"], &mut engine)?;
+        .add(model_.shift, &mut engine)?;
     // ok
 
     // ----

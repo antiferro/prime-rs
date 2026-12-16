@@ -13,16 +13,60 @@ fn get_tensor<'a>(
 }
 
 pub struct Model_<'a> {
+    pub num_interactions: usize,
+
+    // Cutoff
+    pub r_max: f64,
+
+    pub p: f64,
+
     // The atomic numbers the model supports.
     // If it only supports H, C, N, and O, then it'd be: [1, 6, 7, 8].
     // ~ z_table // [num_model_atoms]
     pub atomic_numbers: &'a Tensor,
+
+    // [num_model_atoms]
+    pub atomic_energies: &'a Tensor,
+
+    // [num_nodes*num_model_atoms]
+    pub node_embedding_linear_weight: &'a Tensor,
+
+    // [128]
+    pub readouts_0_linear_weight: &'a Tensor,
+
+    // [2048]
+    pub readouts_1_linear_1_weight: &'a Tensor,
+
+    // [16]
+    pub readouts_1_linear_2_weight: &'a Tensor,
+
+    // `self.scale` and `self.shift` are just 0D tensors (scalars).
+    // at least for the setup I'm testing,
+    // `node_heads` (`head` as the arguments of `ScaleShiftBlock.forward`)
+    // is just a zero-vector with shape [num_config_atoms].
+    // so `self.scale[head]` is effectively just broadcasting the
+    // values of `scale` and `shift` to the shape [num_config_atoms]
+    // Other models have different situation. I havent tested other models than mace-mp-0a-small at this point
+    pub scale: &'a Tensor,
+    pub shift: &'a Tensor,
 }
 
 impl<'a> Model_<'a> {
     pub fn new(model: &'a HashMap<String, Tensor>) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
+            num_interactions: *get_tensor(model, "num_interactions")?.get::<i64>(&[])? as usize,
+
+            r_max: *get_tensor(model, "r_max")?.get(&[])?,
+            p: *get_tensor(model, "radial_embedding.cutoff_fn.p")?.get(&[])?,
+
             atomic_numbers: get_tensor(model, "atomic_numbers")?,
+            atomic_energies: get_tensor(model, "atomic_energies_fn.atomic_energies")?,
+            node_embedding_linear_weight: get_tensor(model, "node_embedding.linear.weight")?,
+            readouts_0_linear_weight: get_tensor(model, "readouts.0.linear.weight")?,
+            readouts_1_linear_1_weight: get_tensor(model, "readouts.1.linear_1.weight")?,
+            readouts_1_linear_2_weight: get_tensor(model, "readouts.1.linear_2.weight")?,
+            scale: get_tensor(model, "scale_shift.scale")?,
+            shift: get_tensor(model, "scale_shift.shift")?,
         })
     }
 }
