@@ -1472,74 +1472,29 @@ fn calculate_interaction(
         // ```
 
         // But I'm computing in colmaj!
-        let x0 = [&a0, &b0].einsum("lαc,βα->lβc", engine)?;
-        let x1 = [&a1, &b1].einsum("lαc,βα->lβc", engine)?;
-        let x2 = [&a2, &b2].einsum("lαc,βα->lβc", engine)?;
-        let x3 = [&a3, &b3].einsum("lαc,βα->lβc", engine)?;
+        let x0 = [&a0, &b0].einsum("lαi,βα->lβi", engine)?; // [1, 128, num_i]
+        let x1 = [&a1, &b1].einsum("lαi,βα->lβi", engine)?; // [3, 128, num_i]
+        let x2 = [&a2, &b2].einsum("lαi,βα->lβi", engine)?; // [5, 128, num_i]
+        let x3 = [&a3, &b3].einsum("lαi,βα->lβi", engine)?; // [7, 128, num_i]
 
-        let x0 = x0.reshape(&[128, num_i], engine)?;
-        let x1 = x1.reshape(&[384, num_i], engine)?;
-        let x2 = x2.reshape(&[640, num_i], engine)?;
-        let x3 = x3.reshape(&[896, num_i], engine)?;
+        x0.print()?;
+        x1.print()?;
+        x2.print()?;
+        x3.print()?;
 
-        let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?; // [2048, num_i]
-
-        // ==== 2026-12-12 ====
-
-        let y = y.div(interaction.avg_num_neighbors, engine)?; // [2048, num_i]
-        // Result is correct up to here.
-
-        // y.reshape(&[16, 128, num_i], engine)?
-        // NEXT: port `reshape_irreps`
-        y
+        let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?;
+        y.div(interaction.avg_num_neighbors, engine)? // [2048, num_i]
     };
 
-    // ==== 2026-12-13 ====
+    /*
+    // Why not reshape!
+    let result = message.reshape(&[16, 128, num_i], engine)?;
+    // Because it's wrong TODO
+    */
 
-    // my rust port of `mace.modules.reshape_irreps`
-    let result = {
-        let a0 = message.slice(
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![128, num_i],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a1 = message.slice(
-            SliceConfig {
-                starts: vec![128, 0],
-                limits: vec![4 * 128, num_i],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a2 = message.slice(
-            SliceConfig {
-                starts: vec![4 * 128, 0],
-                limits: vec![9 * 128, num_i],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a3 = message.slice(
-            SliceConfig {
-                starts: vec![9 * 128, 0],
-                limits: vec![16 * 128, num_i],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
+    message.print()?;
 
-        let a0 = a0.reshape(&[1, 128, num_i], engine)?;
-        let a1 = a1.reshape(&[3, 128, num_i], engine)?;
-        let a2 = a2.reshape(&[5, 128, num_i], engine)?;
-        let a3 = a3.reshape(&[7, 128, num_i], engine)?;
-
-        Tensor::concatenate(&[&a0, &a1, &a2, &a3], 0, engine)?
-    };
-
-    Ok(result)
+    Ok(message)
 }
 
 // Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
