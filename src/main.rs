@@ -1095,45 +1095,12 @@ fn calculate_interaction(
 
     // ==== 2026-12-10 ====
 
+    let num_k_ = 128;
+
     let mji = {
         let x1 = x;
         let x2 = edge_attrs; // called "y" in Python e3nn source; Y in the paper
         let w = tp_weights; // called "real_weight" in Python e3nn source
-
-        // [] is <colmaj> order in the comments below
-        // Reverse order from the Python e3nn source code!
-
-        // If someone happen to read the comments below
-        // I'm sorry but they may not be helpful to you... (thank you)
-        // The tensor shape numbers below (130 etc) are specific to the model and the molecule
-        // I'm testing the computation against.
-        // I'm reading the e3nn's source code
-        // by extracting the Pytorch graph calculation
-        // with `self._compiled_main_left_right.code`.
-
-        // x1.print()?;
-        // [128, 130]
-        // ~ broadcast_to [128, 130]
-        // ~ reshape [128, 130]
-        // ~ reshape_3 [1, 128, 130]
-        // ~ reshape_9 [128, 130]
-        // ~ reshape_13 [128, 130]
-        // ~ reshape_16 [128, 130]
-        // ~ reshape_19 [128, 130]
-
-        // x2.print()?;
-        // [16, 130]
-        // ~ broadcast_to_1 [16, 130]
-        // ~ reshape_1 [16, 130]
-
-        // w.print()?;
-        // [512, 130]
-        // ~ broatcast_to_2 [512, 130]
-        // ~ reshape_2 [512, 130]
-
-        // num_e = 130 in this example
-
-        // getitem_4 = 128
 
         // ~~~~ slices of x2 ~~~~
 
@@ -1145,13 +1112,7 @@ fn calculate_interaction(
             },
             engine,
         )?;
-        // [1, 130]
-        // ~ getitem_5 [1, 130]
-        // ~ reshape_10 [1, 130]
-        // let a0_ = a0.reshape(&[1, 1, num_e], engine)?;
-        // ~ reshape_4 [1, 1, 130]
-        // The 1 is probaly:
-        // - l=0, m=0
+        let a0_ = a0.reshape(&[1, num_e], engine)?;
 
         let a1 = x2.slice(
             SliceConfig {
@@ -1161,14 +1122,7 @@ fn calculate_interaction(
             },
             engine,
         )?;
-        // [3, 130]
-        // ~ getitem_6 [3, 130]
-        let a1_ = a1.reshape(&[3, 1, num_e], engine)?;
-        // ~ reshape_5 [3, 1, 130]
-        // The 3 is probably:
-        // - l=1, m=-1
-        // - l=1, m=0
-        // - l=1, m=1
+        let a1_ = a1.reshape(&[3, num_e], engine)?;
 
         let a2 = x2.slice(
             SliceConfig {
@@ -1178,16 +1132,7 @@ fn calculate_interaction(
             },
             engine,
         )?;
-        // [5, 130]
-        // ~ getitem_7 [5, 130]
-        let a2_ = a2.reshape(&[5, 1, num_e], engine)?;
-        // ~ reshape_6 [5, 1, 130]
-        // The 5 is probably:
-        // - l=2, m=-2
-        // - l=2, m=-1
-        // - l=2, m=0
-        // - l=2, m=1
-        // - l=2, m=2
+        let a2_ = a2.reshape(&[5, num_e], engine)?;
 
         let a3 = x2.slice(
             SliceConfig {
@@ -1197,108 +1142,69 @@ fn calculate_interaction(
             },
             engine,
         )?;
-        // [7, 130]
-        // ~ getitem_8 [7, 130]
-        let a3_ = a3.reshape(&[7, 1, num_e], engine)?;
-        // ~ reshape_7 [7, 1, 130]
-        // The 7 is probably:
-        // - l=3, m=-3
-        // - l=3, m=-2
-        // - l=3, m=-1
-        // - l=3, m=0
-        // - l=3, m=1
-        // - l=3, m=2
-        // - l=3, m=3
+        let a3_ = a3.reshape(&[7, num_e], engine)?;
 
         // ~~~~ slices of w ~~~~
 
         let b0 = w.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![128, num_e],
+                limits: vec![num_k_, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        // [128, 130]
-        // ~ getitem_9 [128, 130]
-        let b0_ = b0.reshape(&[1, 128, num_e], engine)?;
-        // ~ reshape_8 [1, 128, 130]
+        let b0_ = b0.reshape(&[num_k_, num_e], engine)?;
 
         let b1 = w.slice(
             SliceConfig {
-                starts: vec![128, 0],
-                limits: vec![256, num_e],
+                starts: vec![num_k_, 0],
+                limits: vec![num_k_ * 2, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        // [128, 130]
-        // ~ getitem_10 [128, 130]
-        let b1_ = b1.reshape(&[1, 128, num_e], engine)?;
-        // ~ reshape_12 [1, 128, 130]
+        let b1_ = b1.reshape(&[num_k_, num_e], engine)?;
 
         let b2 = w.slice(
             SliceConfig {
-                starts: vec![256, 0],
-                limits: vec![384, num_e],
+                starts: vec![num_k_ * 2, 0],
+                limits: vec![num_k_ * 3, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        // [128, 130]
-        // ~ getitem_11 [128, 130]
-        let b2_ = b2.reshape(&[1, 128, num_e], engine)?;
-        // ~ reshape_15 [1, 128, 130]
+        let b2_ = b2.reshape(&[num_k_, num_e], engine)?;
 
         let b3 = w.slice(
             SliceConfig {
-                starts: vec![384, 0],
-                limits: vec![512, num_e],
+                starts: vec![num_k_ * 3, 0],
+                limits: vec![num_k_ * 4, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        // [128, 130]
-        // ~ getitem_12 [128, 130]
-        let b3_ = b3.reshape(&[1, 128, num_e], engine)?;
-        // ~ reshape_18 [1, 128, 130]
+        let b3_ = b3.reshape(&[num_k_, num_e], engine)?;
 
         // ~~~~ einsums ~~~~
 
-        // Don't confuse the a's and b's of `a0`, `b0' (tensors) etc
-        // and those of einsum indices.
+        let c0 = [&x1, &b0_].einsum("ke,ke->ke", engine)?;
+        let c0 = [&c0, &a0_].einsum("ke,me->mke", engine)?;
+        let c0 = c0.reshape(&[num_k_, num_e], engine)?;
 
-        // Einsum like "ca,ca->ca" is effectively just an hadamard product
-        // or * in pytorch, .* in julia and .mul in tenferro
+        let c1 = [&x1, &b1_].einsum("ke,ke->ke", engine)?;
+        let c1 = [&c1, &a1_].einsum("ke,me->mke", engine)?;
+        let c1 = c1.reshape(&[num_k_ * 3, num_e], engine)?;
 
-        /*
-        let c0 = &[x1, b0, a0].einsum("ca,cab,cb->ca", engine)?;
-        // [128, 130]
-        // ~ reshape_11
-        */
+        let c2 = [&x1, &b2_].einsum("ke,ke->ke", engine)?;
+        let c2 = [&c2, &a2_].einsum("ke,me->mke", engine)?;
+        let c2 = c2.reshape(&[num_k_ * 5, num_e], engine)?;
 
-        // Remember tenferro is colmajor
-        // but pyTorch is rowmajor
-        // so I should flip the einsum order!
+        let c3 = [&x1, &b3_].einsum("ke,ke->ke", engine)?;
+        let c3 = [&c3, &a3_].einsum("ke,me->mke", engine)?;
+        let c3 = c3.reshape(&[num_k_ * 7, num_e], engine)?;
 
-        let c0 = [&x1, &b0_].einsum("ac,bac->bac", engine)?;
-        let c0 = [&c0, &a0].einsum("bac,bc->ac", engine)?;
-        let c0 = c0.reshape(&[128, num_e], engine)?; // ~reshape_11
-
-        let c1 = [&x1, &b1_].einsum("ac,bac->bac", engine)?;
-        let c1 = [&c1, &a1_].einsum("cbd,acd->abd", engine)?;
-        let c1 = c1.reshape(&[384, num_e], engine)?; // ~reshape_14
-
-        let c2 = [&x1, &b2_].einsum("ac,bac->bac", engine)?;
-        let c2 = [&c2, &a2_].einsum("cbd,acd->abd", engine)?;
-        let c2 = c2.reshape(&[640, num_e], engine)?; // ~reshape_17
-
-        let c3 = [&x1, &b3_].einsum("ac,bac->bac", engine)?;
-        let c3 = [&c3, &a3_].einsum("cbd,acd->abd", engine)?;
-        let c3 = c3.reshape(&[896, num_e], engine)?; // ~reshape_20
-
-        Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [2048, num_e]
+        Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [num_k_ * 16, num_e]
     };
     // Finally I have mji
     // ??? in the paper? The name `mji` implies it's Eq. (11)?
@@ -1336,8 +1242,6 @@ fn calculate_interaction(
 
         let src = mji;
 
-        let num_k_ = 128;
-
         /*
         let x = Tensor::zeros(DType::F64, vec![num_i, 2048])?;
         let x = x
@@ -1369,6 +1273,7 @@ fn calculate_interaction(
 
         // ---- Port `self.linear(message) / self.avg_num_neighbors` ----
         // Compiled graph on e3 again
+        // a0 to a3: ϕ in the "Deep Dive" notebook
 
         let a0 = message.slice(
             SliceConfig {
@@ -1378,7 +1283,6 @@ fn calculate_interaction(
             },
             engine,
         )?;
-        // [128, num_i] ~ reshape_2
         let a0 = a0.reshape(&[1, num_k_, num_i], engine)?;
 
         let a1 = message.slice(
@@ -1388,7 +1292,7 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [384, num_i] ~ reshape_3
+        )?;
         let a1 = a1.reshape(&[3, num_k_, num_i], engine)?;
 
         let a2 = message.slice(
@@ -1398,7 +1302,7 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [640, num_i] ~ reshape_4
+        )?;
         let a2 = a2.reshape(&[5, num_k_, num_i], engine)?;
 
         let a3 = message.slice(
@@ -1408,10 +1312,12 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [896, num_i] ~ reshape_4
+        )?;
         let a3 = a3.reshape(&[7, num_k_, num_i], engine)?;
 
         // ~+~+~+~
+
+        // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook
 
         let b0 = interaction.linear_weight.slice(
             SliceConfig {
@@ -1420,7 +1326,7 @@ fn calculate_interaction(
                 strides: vec![1],
             },
             engine,
-        )?; // [16384]
+        )?;
         let b0 = b0.reshape(&[num_k_, num_k_], engine)?;
 
         let b1 = interaction.linear_weight.slice(
@@ -1430,7 +1336,7 @@ fn calculate_interaction(
                 strides: vec![1],
             },
             engine,
-        )?; // [16384]
+        )?;
         let b1 = b1.reshape(&[num_k_, num_k_], engine)?;
 
         let b2 = interaction.linear_weight.slice(
@@ -1440,7 +1346,7 @@ fn calculate_interaction(
                 strides: vec![1],
             },
             engine,
-        )?; // [16384]
+        )?;
         let b2 = b2.reshape(&[num_k_, num_k_], engine)?;
 
         let b3 = interaction.linear_weight.slice(
@@ -1450,12 +1356,11 @@ fn calculate_interaction(
                 strides: vec![1],
             },
             engine,
-        )?; // [16384]
+        )?;
         let b3 = b3.reshape(&[num_k_, num_k_], engine)?;
 
         // =-=-=-=-=-=-=
 
-        // a0 to a3: ϕ in the "Deep Dive" notebook
         let a0 = a0.scale_real(MAGIC_8838, engine)?; // [1, num_k_, num_i]
         let a1 = a1.scale_real(MAGIC_8838, engine)?; // [3, num_k_, num_i]
         let a2 = a2.scale_real(MAGIC_8838, engine)?; // [5, num_k_, num_i]
@@ -1475,6 +1380,8 @@ fn calculate_interaction(
         let x1 = [&a1, &b1].einsum("mki,Kk->mKi", engine)?; // [3, num_k_, num_i]
         let x2 = [&a2, &b2].einsum("mki,Kk->mKi", engine)?; // [5, num_k_, num_i]
         let x3 = [&a3, &b3].einsum("mki,Kk->mKi", engine)?; // [7, num_k_, num_i]
+
+        // TODO: By the way, where is η?
 
         let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?;
         y.div(interaction.avg_num_neighbors, engine)? // [2048, num_i]
