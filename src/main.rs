@@ -754,13 +754,12 @@ fn calculate_product(
 
         // The ν = 3 term of Eq (11) in the paper
         let mut out = [
-            product.symmetric_contractions_contractions_0_u_matrix_3,
-            x,
-            product.symmetric_contractions_contractions_0_weights_max,
-            y,
+            product.symmetric_contractions_contractions_0_u_matrix_3, // [23, 16, 16, 16]
+            x,                                                        // [16, num_k_, num_i]
+            product.symmetric_contractions_contractions_0_weights_max, // [num_k_, 23, num_k("8")]
+            y,                                                        // [num_k("8"), num_i]
         ]
-        .einsum("αγεδ,γβi,βα8,8i->εδβi", engine)?;
-        // Fantastic, I can even use a digit as an einsum index.
+        .einsum("αγεδ,γβi,βα8,8i->εδβi", engine)?; // Probably B in the paper
 
         // ==== 2026-12-15 ====
 
@@ -783,9 +782,9 @@ fn calculate_product(
             */
 
             let c_tensor = [
-                product.symmetric_contractions_contractions_0_u_matrix_2,
-                product.symmetric_contractions_contractions_0_weights_0,
-                y,
+                product.symmetric_contractions_contractions_0_u_matrix_2, // [4, 16, 16]
+                product.symmetric_contractions_contractions_0_weights_0,  // [num_k_, 4, num_k("8")]
+                y,                                                        // [num_k("8"), num_i]
             ]
             .einsum("αδγ,βα8,8i->δγβi", engine)?;
 
@@ -808,9 +807,15 @@ fn calculate_product(
             )];
             */
 
+            println!("\x1b[91m");
+            product
+                .symmetric_contractions_contractions_0_u_matrix_1
+                .print()?;
+            println!("\x1b[39m");
+
             let c_tensor = [
-                product.symmetric_contractions_contractions_0_u_matrix_1,
-                product.symmetric_contractions_contractions_0_weights_1,
+                product.symmetric_contractions_contractions_0_u_matrix_1, // [1, 16]
+                product.symmetric_contractions_contractions_0_weights_1,  // [num_k_, 1, num_k("8")]
                 y,
             ]
             .einsum("αγ,βα8,8i->γβi", engine)?;
@@ -821,6 +826,8 @@ fn calculate_product(
             // It's just an einsum again
             out = [x, &c_tensor].einsum("cba,cba->ba", engine)?;
         }
+
+        // 23, 4, 1?
 
         out
     };
