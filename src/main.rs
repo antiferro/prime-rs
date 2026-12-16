@@ -413,22 +413,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     // ---- port edge_feats ----
     // Probably ref. [29] in the paper; I haven't read it yet though.
 
-    let num_b = 10; // N_basis in the paper
+    let num_n = 10; // N_basis in the paper
 
     let edge_feats = {
         let radial = {
             let a = Tensor::from_vec_col_major(
-                vec![num_b, 1],
-                (1..(num_b as i32 + 1)).map(f64::from).collect(),
+                vec![num_n, 1],
+                (1..(num_n as i32 + 1)).map(f64::from).collect(),
             )?
-            .scale_real(std::f64::consts::PI / model.r_max, &mut engine)?; // [num_b, 1]
+            .scale_real(std::f64::consts::PI / model.r_max, &mut engine)?; // [num_n, 1]
 
-            let a = a.mul(&lengths, &mut engine)?; // [num_b, num_e]
+            let a = a.mul(&lengths, &mut engine)?; // [num_n, num_e]
 
             a.sin(&mut engine)?
                 .div(&lengths, &mut engine)?
                 .scale_real((2.0 / model.r_max).sqrt(), &mut engine)?
-        }; // [num_b, num_e]
+        }; // [num_n, num_e]
 
         let fcut = {
             // TODO: In mace-torch, there is `x < r_max`.
@@ -463,10 +463,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         }; // [1, num_e]
 
         radial.mul(&fcut, &mut engine)?
-    }; // [num_b, num_e] // R in the paper
+    }; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
 
     println!("num_k: {}", model.num_k);
-    println!("num_b: {}", num_b);
+    println!("num_n: {}", num_n);
     println!("num_i: {}", num_i); // Depends on .xyz.
     println!("num_e: {}", num_e); // Depends on .xyz.
 
@@ -504,7 +504,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             product,
         )?;
 
-        node_feats.print()?; // [128, num_i]
+        // node_feats.print()?; // [128, num_i]
 
         node_feats_ = node_feats.duplicate()?; // TODO it's just a workaround
 
@@ -895,6 +895,10 @@ fn calculate_product_common(
     node_feats: &Tensor,
 ) -> Result<(Tensor, usize), Box<dyn Error>> {
     let num_fnodes = weight.shape()[0] / num_nodes; // TODO probably num_fnodes == num_nodes
+
+    println!("num_nodes: {num_nodes}");
+    println!("num_fnodes: {num_fnodes}");
+
     let weight = weight.reshape(&[num_fnodes, num_nodes], engine)?; // [num_fnodes, num_nodes]
 
     // Another magic number
@@ -937,6 +941,7 @@ fn calculate_interaction(
     //
     // compiled graph again.
 
+    // TODO: Separate `sc` from `calculate_interaction`?
     let sc = {
         let x1 = node_feats; // [128, num_i]
         // ~ broadcast_to
@@ -1025,14 +1030,14 @@ fn calculate_interaction(
 
     // ==== 2026-12-04 ====
 
-    // edge_feats [num_b, num_e]; R in the paper
+    // edge_feats [num_n, num_e]
     let x = [edge_feats, &w0].einsum("be,αb->αe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let x = [&x, &w1].einsum("αe,βα->βe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let x = [&x, &w2].einsum("βe,γβ->γe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let tp_weights = [&x, &w3].einsum("γe,δγ->δe", engine)?; // [num_δ, num_e]
+    let tp_weights = [&x, &w3].einsum("γe,δγ->δe", engine)?; // [512, num_e]; R in the paper
     // correct up to here now.
 
     // ---- Port `mji` ----
