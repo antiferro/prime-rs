@@ -208,7 +208,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // TODO: At least for the config I'm testing (CH3OCOOCH3), e0 is just a sum of
     // node_e0. I'm not sure at this point it holds for any cases.
 
-    let mut e0_accumulated = e0.duplicate();
+    let mut e0_accumulated = e0.duplicate()?;
 
     // ---- Port `node_feats = self.node_embeddig(data["node_attrs"])` ----
 
@@ -748,6 +748,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         .mul(&node_inter_es, &mut engine)?
         .add(&model["scale_shift.shift"], &mut engine)?;
     node_inter_es.print()?;
+    // ok
+
+    // ----
+
+    let inter_e = node_inter_es.reduce_sum(None, &mut engine)?;
+    inter_e.print()?;
+    // ok
+
+    let total_energy = e0_accumulated.add(&inter_e, &mut engine)?;
+    total_energy.print()?;
+    // ok
+
+    let node_energy = node_e0.add(&node_inter_es, &mut engine)?;
+    node_energy.print()?;
     // ok
 
     Ok(())
