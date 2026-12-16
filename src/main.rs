@@ -122,6 +122,16 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let num_config_atoms = molecule.atoms.len();
 
+    let positions = {
+        let colmaj = Vec::new();
+        for atom in &molecule.atoms {
+            colmaj.push(atom.x);
+            colmaj.push(atom.y);
+            colmaj.push(atom.z);
+        }
+        Tensor::from_vec_col_major(vec![3, num_config_atoms], colmaj)?
+    };
+
     let config_atomic_numbers = {
         // TODO: Froze the map.
         // TODO: Expand the table.
@@ -763,6 +773,36 @@ fn main() -> Result<(), Box<dyn Error>> {
     let node_energy = node_e0.add(&node_inter_es, &mut engine)?;
     node_energy.print()?;
     // ok
+
+    // Energy is calculated.
+
+    // ---- port get_outputs ----
+
+    // calculate forces for each atoms then
+    // probably I have to use differentiation
+    // It's defined on < mace.modules.utils >
+
+    // mace-torch is, in default, at least for the configuration I'm testing,
+    // only compute_force is True and other compute_* are False
+
+    // the function `compute_force` (don't confuse with `compute_force`, which is bool)
+    // uses torch.autograd.grad.
+    // perhaps I can use tenferro ad?
+
+    {
+        let energy = &inter_e;
+        let positions = &positions;
+
+        // This is the first time I use tenferro AD.
+        //
+        // https://docs.pytorch.org/docs/main/generated/torch.autograd.grad.html
+        // https://tensor4all.org/tenferro-rs/tutorials/eager-autodiff-pytorch-style.html
+
+        // ???
+        // Does `torch.autograd.grad` use
+        // all the tensor compute graph from the start
+        // of the calculation to calculate force???
+    }
 
     Ok(())
 }
