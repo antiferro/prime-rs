@@ -12,7 +12,7 @@ use tenferro_einsum::EinsumOps;
 use tenferro_runtime::{CoreOps, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
-use loader::Model_;
+use loader::{Layer, Model_};
 use real_spherical_harmonics::real_spherical_harmonics;
 use xyz::read_xyz_file;
 
@@ -473,10 +473,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut node_feats_ = node_feats;
 
-    for i in 0..model_.num_interactions {
+    for (i, layer) in model_.layers.iter().enumerate() {
         let (node_feats, sc) = calculate_interaction(
-            i,
-            &model,
             &node_feats_,
             &mut engine,
             num_nodes,
@@ -487,6 +485,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             num_config_atoms,
             &node_attrs,
             num_model_atoms,
+            layer,
         )?;
 
         let node_feats = calculate_product(
@@ -890,8 +889,6 @@ fn calculate_product_common(
 
 #[allow(clippy::too_many_arguments)] // TODO
 fn calculate_interaction(
-    i: usize,
-    model: &HashMap<String, Tensor>,
     node_feats: &Tensor,
     engine: &mut CpuEngine,
     num_nodes: usize,
@@ -902,6 +899,7 @@ fn calculate_interaction(
     num_config_atoms: usize,
     node_attrs: &Tensor,
     num_model_atoms: usize,
+    layer: &Layer,
 ) -> Result<(Tensor, Tensor), Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -937,7 +935,7 @@ fn calculate_interaction(
         // let x2_ = x2.reshape(&[1, 89, num_config_atoms], engine); // useless
         // ~ reshape_4
 
-        let w = &model[&format!("interactions.{i}.skip_tp.weight")]; // [16384*num_model_atoms (1458176)]
+        let w = layer.skip_tp_weight; // [16384*num_model_atoms (1458176)]
         // ~ reshape_2
         // ~ getitem_4
 
@@ -961,12 +959,8 @@ fn calculate_interaction(
 
     // o3.Linear again
     // update node_feats
-    let (node_feats, num_fnodes) = calculate_product_common(
-        &model[&format!("interactions.{i}.linear_up.weight")],
-        num_nodes,
-        engine,
-        node_feats,
-    )?;
+    let (node_feats, num_fnodes) =
+        calculate_product_common(layer.linear_up_weight, num_nodes, engine, node_feats)?;
 
     // ==== 2026-12-03 ====
 
@@ -990,22 +984,25 @@ fn calculate_interaction(
     // 7. x = x @ w3
     // (no last activation because of the if conditions)
 
-    let w0 = &model[&format!("interactions.{i}.conv_tp_weights.layer0.weight")];
-    let w1 = &model[&format!("interactions.{i}.conv_tp_weights.layer1.weight")];
-    let w2 = &model[&format!("interactions.{i}.conv_tp_weights.layer2.weight")];
-    let w3 = &model[&format!("interactions.{i}.conv_tp_weights.layer3.weight")];
-
-    let num_0 = w0.shape()[1];
-    let num_1 = w1.shape()[1];
-    let num_2 = w2.shape()[1];
-    let num_3 = w3.shape()[1];
+    let num_0 = layer.conv_tp_weights_layer0_weight.shape()[1];
+    let num_1 = layer.conv_tp_weights_layer1_weight.shape()[1];
+    let num_2 = layer.conv_tp_weights_layer2_weight.shape()[1];
+    let num_3 = layer.conv_tp_weights_layer3_weight.shape()[1];
 
     // Corresponds to the reference implementation's (Python e3nn's)
     // `/ (self.h_in * self.var_in)**0.5`
-    let w0 = w0.scale_real(1.0f64 / (num_0 as f64).sqrt(), engine)?;
-    let w1 = w1.scale_real(1.0f64 / (num_1 as f64).sqrt(), engine)?;
-    let w2 = w2.scale_real(1.0f64 / (num_2 as f64).sqrt(), engine)?;
-    let w3 = w3.scale_real(1.0f64 / (num_3 as f64).sqrt(), engine)?;
+    let w0 = layer
+        .conv_tp_weights_layer0_weight
+        .scale_real(1.0f64 / (num_0 as f64).sqrt(), engine)?;
+    let w1 = layer
+        .conv_tp_weights_layer1_weight
+        .scale_real(1.0f64 / (num_1 as f64).sqrt(), engine)?;
+    let w2 = layer
+        .conv_tp_weights_layer2_weight
+        .scale_real(1.0f64 / (num_2 as f64).sqrt(), engine)?;
+    let w3 = layer
+        .conv_tp_weights_layer3_weight
+        .scale_real(1.0f64 / (num_3 as f64).sqrt(), engine)?;
 
     // ==== 2026-12-04 ====
 
@@ -1330,7 +1327,6 @@ fn calculate_interaction(
 
     let message = {
         // let x = message; // [2048, num_config_atoms]
-        let w = &model[&format!("interactions.{i}.linear.weight")]; // [65536]
 
         // ~+~+~+~
 
@@ -1376,7 +1372,7 @@ fn calculate_interaction(
 
         // ~+~+~+~
 
-        let b0 = w.slice(
+        let b0 = layer.linear_weight.slice(
             SliceConfig {
                 starts: vec![0],
                 limits: vec![16384],
@@ -1386,7 +1382,7 @@ fn calculate_interaction(
         )?; // [16384]
         let b0 = b0.reshape(&[128, 128], engine)?;
 
-        let b1 = w.slice(
+        let b1 = layer.linear_weight.slice(
             SliceConfig {
                 starts: vec![16384],
                 limits: vec![16384 + 16384],
@@ -1396,7 +1392,7 @@ fn calculate_interaction(
         )?; // [16384]
         let b1 = b1.reshape(&[128, 128], engine)?;
 
-        let b2 = w.slice(
+        let b2 = layer.linear_weight.slice(
             SliceConfig {
                 starts: vec![32768],
                 limits: vec![32768 + 16384],
@@ -1406,7 +1402,7 @@ fn calculate_interaction(
         )?; // [16384]
         let b2 = b2.reshape(&[128, 128], engine)?;
 
-        let b3 = w.slice(
+        let b3 = layer.linear_weight.slice(
             SliceConfig {
                 starts: vec![49152],
                 limits: vec![49152 + 16384],
@@ -1447,8 +1443,7 @@ fn calculate_interaction(
 
         // ==== 2026-12-12 ====
 
-        let avg_num_neighbors = &model[&format!("interactions.{i}.avg_num_neighbors")]; // []
-        let y = y.div(avg_num_neighbors, engine)?; // [2048, num_config_atoms]
+        let y = y.div(layer.avg_num_neighbors, engine)?; // [2048, num_config_atoms]
         // Result is correct up to here.
 
         // y.reshape(&[16, 128, num_config_atoms], engine)?

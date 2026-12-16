@@ -12,9 +12,52 @@ fn get_tensor<'a>(
         .ok_or(format!("{key} is missing from model.safetensors"))?)
 }
 
-pub struct Model_<'a> {
-    pub num_interactions: usize,
+pub struct Layer<'a> {
+    // [16384*num_model_atoms (1458176)]
+    pub skip_tp_weight: &'a Tensor,
 
+    pub linear_up_weight: &'a Tensor,
+
+    pub conv_tp_weights_layer0_weight: &'a Tensor,
+    pub conv_tp_weights_layer1_weight: &'a Tensor,
+    pub conv_tp_weights_layer2_weight: &'a Tensor,
+    pub conv_tp_weights_layer3_weight: &'a Tensor,
+
+    // [65536]
+    pub linear_weight: &'a Tensor,
+
+    // []
+    pub avg_num_neighbors: &'a Tensor,
+}
+
+impl<'a> Layer<'a> {
+    fn new(model: &'a HashMap<String, Tensor>, i: usize) -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            skip_tp_weight: get_tensor(model, &format!("interactions.{i}.skip_tp.weight"))?,
+            linear_up_weight: get_tensor(model, &format!("interactions.{i}.linear_up.weight"))?,
+            conv_tp_weights_layer0_weight: get_tensor(
+                model,
+                &format!("interactions.{i}.conv_tp_weights.layer0.weight"),
+            )?,
+            conv_tp_weights_layer1_weight: get_tensor(
+                model,
+                &format!("interactions.{i}.conv_tp_weights.layer1.weight"),
+            )?,
+            conv_tp_weights_layer2_weight: get_tensor(
+                model,
+                &format!("interactions.{i}.conv_tp_weights.layer2.weight"),
+            )?,
+            conv_tp_weights_layer3_weight: get_tensor(
+                model,
+                &format!("interactions.{i}.conv_tp_weights.layer3.weight"),
+            )?,
+            linear_weight: get_tensor(model, &format!("interactions.{i}.linear.weight"))?,
+            avg_num_neighbors: get_tensor(model, &format!("interactions.{i}.avg_num_neighbors"))?,
+        })
+    }
+}
+
+pub struct Model_<'a> {
     // Cutoff
     pub r_max: f64,
 
@@ -30,6 +73,8 @@ pub struct Model_<'a> {
 
     // [num_nodes*num_model_atoms]
     pub node_embedding_linear_weight: &'a Tensor,
+
+    pub layers: Vec<Layer<'a>>,
 
     // [128]
     pub readouts_0_linear_weight: &'a Tensor,
@@ -53,15 +98,21 @@ pub struct Model_<'a> {
 
 impl<'a> Model_<'a> {
     pub fn new(model: &'a HashMap<String, Tensor>) -> Result<Self, Box<dyn Error>> {
-        Ok(Self {
-            num_interactions: *get_tensor(model, "num_interactions")?.get::<i64>(&[])? as usize,
+        let num_interactions = *get_tensor(model, "num_interactions")?.get::<i64>(&[])? as usize;
 
+        let mut layers = Vec::new();
+        for i in 0..num_interactions {
+            layers.push(Layer::new(model, i)?)
+        }
+
+        Ok(Self {
             r_max: *get_tensor(model, "r_max")?.get(&[])?,
             p: *get_tensor(model, "radial_embedding.cutoff_fn.p")?.get(&[])?,
 
             atomic_numbers: get_tensor(model, "atomic_numbers")?,
             atomic_energies: get_tensor(model, "atomic_energies_fn.atomic_energies")?,
             node_embedding_linear_weight: get_tensor(model, "node_embedding.linear.weight")?,
+            layers,
             readouts_0_linear_weight: get_tensor(model, "readouts.0.linear.weight")?,
             readouts_1_linear_1_weight: get_tensor(model, "readouts.1.linear_1.weight")?,
             readouts_1_linear_2_weight: get_tensor(model, "readouts.1.linear_2.weight")?,
