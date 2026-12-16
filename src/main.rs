@@ -160,12 +160,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // `scatter_sum` is defined in `mace/tools/scatter`.
 
-    let e0 = [&node_e0].einsum("c->", &mut engine)?;
+    let e0 = [&node_e0].einsum("i->", &mut engine)?; // []
 
     // TODO: At least for the config I'm testing (CH3OCOOCH3), e0 is just a sum of
     // node_e0. I'm not sure at this point it holds for any cases.
-
-    let e0_accumulated = e0.duplicate()?;
 
     // ---- Port `node_feats = self.node_embeddig(data["node_attrs"])` ----
 
@@ -467,6 +465,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }; // [num_basis, num_e]
 
     // ---- Port 'Interaction' and 'Product' ----
+    // Eq. (12) in the paper
 
     let mut node_feats_list = Vec::new();
 
@@ -504,6 +503,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // ==== 2026-12-16 ====
 
     // ---- The readout layer ----
+    // Eq. (13) in the paper
 
     let node_es_list = {
         let mut node_es_list = {
@@ -537,7 +537,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             // Read [*] below
             let tensordot = [x, model.readouts_0_linear_weight].einsum("βα,β->α", &mut engine)?; // [num_i]
 
-            let b = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [num_i]
+            let b = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [num_i]; E^(1) in the paper
 
             /*
             // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
@@ -550,6 +550,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
             node_es_list.push(b);
         }
+
+        // ----
 
         let i = 1usize; // ~feat_idx
 
@@ -605,7 +607,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             // ok
 
             mul
-        };
+        }; // [num_i]; E^(2) (= E^(T)) in the paper
 
         node_es_list.push(b);
 
@@ -665,17 +667,17 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ----
 
-    let inter_e = node_inter_es.reduce_sum(None, &mut engine)?;
+    let inter_e = node_inter_es.reduce_sum(None, &mut engine)?; // []
     println!("inter_e");
     inter_e.print()?;
     // ok
 
-    let total_energy = e0_accumulated.add(&inter_e, &mut engine)?;
+    let total_energy = e0.add(&inter_e, &mut engine)?; // []
     println!("total_energy");
     total_energy.print()?;
     // ok
 
-    let node_energy = node_e0.add(&node_inter_es, &mut engine)?;
+    let node_energy = node_e0.add(&node_inter_es, &mut engine)?; // [num_i]; E in the paper
     println!("node_eneregy");
     node_energy.print()?;
     // ok
