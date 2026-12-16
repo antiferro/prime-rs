@@ -125,20 +125,15 @@ pub struct Model<'a> {
 
 impl<'a> Model<'a> {
     pub fn new(tensors: &'a HashMap<String, Tensor>) -> Result<Self, Box<dyn Error>> {
-        let atomic_numbers = get_tensor(tensors, "atomic_numbers")?;
-
-        let num_interactions = *get_tensor(tensors, "num_interactions")?.get::<i64>(&[])? as usize;
-
         let mut interactions = Vec::new();
-        for i in 0..num_interactions {
-            interactions.push(Interaction::new(tensors, i)?)
-        }
-
         let mut products = Vec::new();
+        let num_interactions = *get_tensor(tensors, "num_interactions")?.get::<i64>(&[])? as usize;
         for i in 0..num_interactions {
-            products.push(Product::new(tensors, i)?)
+            interactions.push(Interaction::new(tensors, i)?);
+            products.push(Product::new(tensors, i)?);
         }
 
+        let atomic_numbers = get_tensor(tensors, "atomic_numbers")?;
         let num_k = *atomic_numbers
             .shape()
             .first()
