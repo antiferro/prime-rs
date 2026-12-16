@@ -119,7 +119,7 @@ pub struct Model<'a> {
     pub scale: &'a Tensor,
     pub shift: &'a Tensor,
 
-    pub num_k: usize, // N_channels in the paper
+    pub num_k: usize, // N_channels in the paper or may be it's not maybe I'm confusing. Perhaps 128 IS the num_k? TODO
 }
 
 impl<'a> Model<'a> {

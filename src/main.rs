@@ -490,7 +490,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             &edge_attrs,
             num_i,
             interaction,
-        )?;
+        )?; // A in the paper
 
         // node_feats.print()?; // [16, 128, num_i]
         // sc.print()?; // [128, num_i]
@@ -1336,6 +1336,8 @@ fn calculate_interaction(
 
         let src = mji;
 
+        let num_k_ = 128;
+
         /*
         let x = Tensor::zeros(DType::F64, vec![num_i, 2048])?;
         let x = x
@@ -1344,7 +1346,7 @@ fn calculate_interaction(
         // consider Using `scatter` of tenferro TODO!
         let mut colmaj = Vec::new();
         for idx_config_atoms in 0..num_i {
-            for idx_j in 0..2048 {
+            for idx_j in 0..(16 * num_k_) {
                 let mut value = 0.0;
                 for (idx_edges, idx_config_atoms_) in index.as_slice::<i32>()?.iter().enumerate() {
                     if (*idx_config_atoms_ as usize) == idx_config_atoms {
@@ -1354,113 +1356,110 @@ fn calculate_interaction(
                 colmaj.push(value);
             }
         }
-        Tensor::from_vec_col_major(vec![2048, num_i], colmaj)?
-    };
-    // success!
-    // my triple for loops is not elegant though TODO
+        let message = Tensor::from_vec_col_major(vec![16 * num_k_, num_i], colmaj)?;
+        // success!
+        // my triple for loops is not elegant though TODO
+        // And it might cause issues for autodiff, which I may use for force calculation later.
 
-    // In the reference implementation (mace-torch),
-    // there is a step `truncate_ghosts`.
-    // Just for now i don't implement it.
-    // (I don't see any effect of `truncate_ghosts` in my
-    // specific test case (CH3OCOOCH3 and mace-mp-0a-small model))
+        // In the reference implementation (mace-torch),
+        // there is a step `truncate_ghosts`.
+        // Just for now i don't implement it.
+        // (I don't see any effect of `truncate_ghosts` in my
+        // specific test case (CH3OCOOCH3 and mace-mp-0a-small model))
 
-    // ---- Port `self.linear(message) / self.avg_num_neighbors` ----
-    // Compiled graph on e3 again
-
-    let message = {
-        // let x = message; // [2048, num_i]
-
-        // ~+~+~+~
+        // ---- Port `self.linear(message) / self.avg_num_neighbors` ----
+        // Compiled graph on e3 again
 
         let a0 = message.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![128, num_i],
+                limits: vec![num_k_, num_i],
                 strides: vec![1, 1],
             },
             engine,
-        )?; // [128, num_i] ~ reshape_2
-        let a0 = a0.reshape(&[1, 128, num_i], engine)?;
+        )?;
+        // [128, num_i] ~ reshape_2
+        let a0 = a0.reshape(&[1, num_k_, num_i], engine)?;
 
         let a1 = message.slice(
             SliceConfig {
-                starts: vec![128, 0],
-                limits: vec![128 + 384, num_i],
+                starts: vec![num_k_, 0],
+                limits: vec![num_k_ * 4, num_i],
                 strides: vec![1, 1],
             },
             engine,
         )?; // [384, num_i] ~ reshape_3
-        let a1 = a1.reshape(&[3, 128, num_i], engine)?;
+        let a1 = a1.reshape(&[3, num_k_, num_i], engine)?;
 
         let a2 = message.slice(
             SliceConfig {
-                starts: vec![512, 0],
-                limits: vec![512 + 640, num_i],
+                starts: vec![num_k_ * 4, 0],
+                limits: vec![num_k_ * 9, num_i],
                 strides: vec![1, 1],
             },
             engine,
         )?; // [640, num_i] ~ reshape_4
-        let a2 = a2.reshape(&[5, 128, num_i], engine)?;
+        let a2 = a2.reshape(&[5, num_k_, num_i], engine)?;
 
         let a3 = message.slice(
             SliceConfig {
-                starts: vec![1152, 0],
-                limits: vec![1152 + 896, num_i],
+                starts: vec![num_k_ * 9, 0],
+                limits: vec![num_k_ * 16, num_i],
                 strides: vec![1, 1],
             },
             engine,
         )?; // [896, num_i] ~ reshape_4
-        let a3 = a3.reshape(&[7, 128, num_i], engine)?;
+        let a3 = a3.reshape(&[7, num_k_, num_i], engine)?;
 
         // ~+~+~+~
 
         let b0 = interaction.linear_weight.slice(
             SliceConfig {
                 starts: vec![0],
-                limits: vec![16384],
+                limits: vec![num_k_ * num_k_],
                 strides: vec![1],
             },
             engine,
         )?; // [16384]
-        let b0 = b0.reshape(&[128, 128], engine)?;
+        let b0 = b0.reshape(&[num_k_, num_k_], engine)?;
 
         let b1 = interaction.linear_weight.slice(
             SliceConfig {
-                starts: vec![16384],
-                limits: vec![16384 + 16384],
+                starts: vec![num_k_ * num_k_],
+                limits: vec![num_k_ * num_k_ * 2],
                 strides: vec![1],
             },
             engine,
         )?; // [16384]
-        let b1 = b1.reshape(&[128, 128], engine)?;
+        let b1 = b1.reshape(&[num_k_, num_k_], engine)?;
 
         let b2 = interaction.linear_weight.slice(
             SliceConfig {
-                starts: vec![32768],
-                limits: vec![32768 + 16384],
+                starts: vec![num_k_ * num_k_ * 2],
+                limits: vec![num_k_ * num_k_ * 3],
                 strides: vec![1],
             },
             engine,
         )?; // [16384]
-        let b2 = b2.reshape(&[128, 128], engine)?;
+        let b2 = b2.reshape(&[num_k_, num_k_], engine)?;
 
         let b3 = interaction.linear_weight.slice(
             SliceConfig {
-                starts: vec![49152],
-                limits: vec![49152 + 16384],
+                starts: vec![num_k_ * num_k_ * 3],
+                limits: vec![num_k_ * num_k_ * 4],
                 strides: vec![1],
             },
             engine,
         )?; // [16384]
-        let b3 = b3.reshape(&[128, 128], engine)?;
+        let b3 = b3.reshape(&[num_k_, num_k_], engine)?;
 
         // =-=-=-=-=-=-=
 
-        let a0 = a0.scale_real(MAGIC_8838, engine)?;
-        let a1 = a1.scale_real(MAGIC_8838, engine)?;
-        let a2 = a2.scale_real(MAGIC_8838, engine)?;
-        let a3 = a3.scale_real(MAGIC_8838, engine)?;
+        // a0 to a3: ϕ in the "Deep Dive" notebook
+        let a0 = a0.scale_real(MAGIC_8838, engine)?; // [1, num_k_, num_i]
+        let a1 = a1.scale_real(MAGIC_8838, engine)?; // [3, num_k_, num_i]
+        let a2 = a2.scale_real(MAGIC_8838, engine)?; // [5, num_k_, num_i]
+        let a3 = a3.scale_real(MAGIC_8838, engine)?; // [7, num_k_, num_i]
 
         // =-=-=-=-=-=-=
 
@@ -1472,15 +1471,10 @@ fn calculate_interaction(
         // ```
 
         // But I'm computing in colmaj!
-        let x0 = [&a0, &b0].einsum("lαi,βα->lβi", engine)?; // [1, 128, num_i]
-        let x1 = [&a1, &b1].einsum("lαi,βα->lβi", engine)?; // [3, 128, num_i]
-        let x2 = [&a2, &b2].einsum("lαi,βα->lβi", engine)?; // [5, 128, num_i]
-        let x3 = [&a3, &b3].einsum("lαi,βα->lβi", engine)?; // [7, 128, num_i]
-
-        x0.print()?;
-        x1.print()?;
-        x2.print()?;
-        x3.print()?;
+        let x0 = [&a0, &b0].einsum("mki,Kk->mKi", engine)?; // [1, num_k_, num_i]
+        let x1 = [&a1, &b1].einsum("mki,Kk->mKi", engine)?; // [3, num_k_, num_i]
+        let x2 = [&a2, &b2].einsum("mki,Kk->mKi", engine)?; // [5, num_k_, num_i]
+        let x3 = [&a3, &b3].einsum("mki,Kk->mKi", engine)?; // [7, num_k_, num_i]
 
         let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?;
         y.div(interaction.avg_num_neighbors, engine)? // [2048, num_i]
