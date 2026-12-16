@@ -592,13 +592,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         // class inheritance or something.
 
         // `self.readouts` is an instance of `torch.nn.ModuleList`.
-        // It contains instances of `mace.modules.blocks.LinearReadoutBlock`.
+        // It contains instances of `mace.modules.blocks.LinearReadoutBlock` for i=0
+        // and `[...].NonLinearReadoutBlock` for i=1`.
         // Their `forward` method have `mace.modules.wrapper_ops.Linear` modules (again).
         // It's a wrapper for `o3.linear`.
         // print(self._compiled_main.code)
 
-        // readout.1 has different set of torch modules;
-        if i == 0 {
+        {
             let x = &c; // [128, num_config_atoms] ~features
             let w = &model[&format!("readouts.0.linear.weight")]; // [128]
 
@@ -608,14 +608,50 @@ fn main() -> Result<(), Box<dyn Error>> {
             let tensordot = [&x, &w].einsum("βα,β->α", &mut engine)?; // [num_config_atoms]
 
             let magic_number = 0.088388347648318447;
-            let mul = tensordot.scale_real(magic_number, &mut engine)?; // [num_config_atoms]
+            let b = tensordot.scale_real(magic_number, &mut engine)?; // [num_config_atoms]
 
-            // [*] Instead, I'll reshape the tensor to be a row vector here.
+            /*
+            // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
             let result = mul.reshape(&[1, num_config_atoms], &mut engine)?;
+            */
+            // The reference implementation has `[num_atoms_arange, node_heads]` in mace.modules.models.
+            // That means, the tensor is reshaped back to a column vector
+            // (in mace-torch, it's actually row vector because pytorch is rowmaj).
+            // So I don't have to reshape to column vector here actually.
+
+            node_es_list.push(b);
+        }
+
+        let i = 1usize; // ~feat_idx
+
+        let c = &node_feats_list[i];
+        println!("i=1 c");
+        c.print()?;
+
+        // NonLinearReadoutBlock
+        // linear_1 -> non_linearity -> linear_2
+        // The `gate` is probably silu
+        // linear_1 and linear_2 are (again) o3.Linear => print(self._compiled_main.code)
+
+        let a = {
+            let x = &c; // [128, num_config_atoms] ~features
+            let w = &model[&format!("readouts.1.linear_1.weight")]; // [2048]
+            let w = w.reshape(&[16, 128], &mut engine)?; // ~reshape_3
+
+            let tensordot = [&x, &w].einsum("βα,γβ->γα", &mut engine)?; // [16, num_config_atoms]
+
+            let magic_number = 0.088388347648318447;
+            let result = tensordot.scale_real(magic_number, &mut engine)?; // [16, num_config_atoms]
 
             result.print()?;
             // ok
-        }
+
+            result
+        };
+
+        let x = a.silu(&mut engine)?;
+        x.print()?;
+        // It was not silu
     }
 
     Ok(())
