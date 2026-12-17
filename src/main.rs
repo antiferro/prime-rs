@@ -748,6 +748,7 @@ fn calculate_product(
     // < I'm reading mace/modules/symmetric_contraction.py. >
     // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
 
+    // Eq. (10) and Eq. (11) in the paper
     let node_feats = {
         // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
         // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
@@ -763,7 +764,7 @@ fn calculate_product(
             product.symmetric_contractions_contractions_0_weights_max, // [num_k, 23("x"), num_z]
             node_attrs,                                               // [num_z, num_i]
         ]
-        .einsum("xαβγ,kxz,zi->αβγki", engine)?; // Probably B in the paper
+        .einsum("xαβγ,kxz,zi->αβγki", engine)?;
 
         let out = [node_feats, &c_tensor].einsum("αki,αβγki->βγki", engine)?;
         // Now I see the pattern among nu=3, 2, and 1
@@ -842,6 +843,7 @@ fn calculate_product(
 
     // The first term of the RHS of Eq. (12) in the paper
     let result = {
+        // W_(k L, ~k) in the paper
         let weight = product.linear_weight.reshape(&[num_k, num_k], engine)?;
 
         let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k, num_i]
@@ -895,6 +897,10 @@ fn calculate_sc(
     // ~ getitem_4
     */
 
+    // The capital indices L and M are present in the paper
+    // but they are missing in my code ?
+
+    // W_(z_i k L, k~) in the paper
     let w_ = interaction
         .skip_tp_weight
         .reshape(&[num_k, model.num_z, num_k], engine)?;
@@ -902,8 +908,9 @@ fn calculate_sc(
 
     let mul = node_attrs.scale_real(MAGIC_9369, engine)?; // [num_z, num_i]
 
-    let z = [&mul, node_feats].einsum("zi,ki->kzi", engine)?; // ~einsum_1
-    let z = [&z, &w_].einsum("kzi,Kzk->Ki", engine)?; // [num_k, num_i] ~ tensordot
+    // The second term of the RHS of Eq. (12) in the paper
+    // Maybe the paper omits the "z_i" index for "h", because it already has "i" index.
+    let z = [node_feats, &mul, &w_].einsum("ki,zi,Kzk->Ki", engine)?;
     Ok(z)
 }
 
