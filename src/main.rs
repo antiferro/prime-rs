@@ -10,7 +10,7 @@ use std::process::exit;
 use antiferro_pretty::Pretty;
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
-use tenferro_runtime::{CoreOps, GatherConfig, SliceConfig, Tensor};
+use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
 use loader::{Interaction, Model, Product};
@@ -1264,6 +1264,20 @@ fn calculate_interaction(
         // message [num_k * 16 (:= num_j), num_i]
         //
         // message[j, i] = ∑_e src[j, e] δ(edge_index_target[e], i)
+
+        let message_ = Tensor::zeros(DType::F64, vec![num_k * 16, num_i])?.scatter(
+            edge_index_target,
+            &src,
+            ScatterConfig {
+                update_window_dims: vec![0],
+                inserted_window_dims: vec![1],
+                scatter_dims_to_operand_dims: vec![0],
+                index_vector_dim: 1,
+            },
+            engine,
+        )?;
+
+        print!("\x1b[92mmessage_\n{}\x1b[39m", message_.format()?);
 
         exit(1);
 
