@@ -760,11 +760,11 @@ fn calculate_product(
         // ---- The ν = 3 term of Eq (11) in the paper ----
 
         let c_tensor = [
-            product.symmetric_contractions_contractions_0_u_matrix_3, // [23("x"), 16, 16, 16]
-            product.symmetric_contractions_contractions_0_weights_max, // [num_k, 23("x"), num_z]
+            product.symmetric_contractions_contractions_0_u_matrix_3, // [23, 16, 16, 16]
+            product.symmetric_contractions_contractions_0_weights_max, // [num_k, 23, num_z]
             node_attrs,                                               // [num_z, num_i]
         ]
-        .einsum("xαβγ,kxz,zi->αβγki", engine)?;
+        .einsum("ηαβγ,kηz,zi->αβγki", engine)?;
 
         let out = [node_feats, &c_tensor].einsum("αki,αβγki->βγki", engine)?;
         // Now I see the pattern among nu=3, 2, and 1
@@ -789,11 +789,11 @@ fn calculate_product(
         */
 
         let c_tensor = [
-            product.symmetric_contractions_contractions_0_u_matrix_2, // [4("x"), 16, 16]
-            product.symmetric_contractions_contractions_0_weights_0,  // [num_k, 4("x"), num_z]
+            product.symmetric_contractions_contractions_0_u_matrix_2, // [4, 16, 16]
+            product.symmetric_contractions_contractions_0_weights_0,  // [num_k, 4, num_z]
             node_attrs,                                               // [num_z, num_i]
         ]
-        .einsum("xαβ,kxz,zi->αβki", engine)?;
+        .einsum("ηαβ,kηz,zi->αβki", engine)?;
 
         let c_tensor = c_tensor.add(&out, engine)?;
 
@@ -813,11 +813,11 @@ fn calculate_product(
         */
 
         let c_tensor = [
-            product.symmetric_contractions_contractions_0_u_matrix_1, // [1("x"), 16]
-            product.symmetric_contractions_contractions_0_weights_1,  // [num_k, 1("x"), num_z]
+            product.symmetric_contractions_contractions_0_u_matrix_1, // [1, 16]
+            product.symmetric_contractions_contractions_0_weights_1,  // [num_k, 1, num_z]
             node_attrs,                                               // [num_z, num_i]
         ]
-        .einsum("xα,kx8,8i->αki", engine)?;
+        .einsum("ηα,kη8,8i->αki", engine)?;
 
         let c_tensor = c_tensor.add(&out, engine)?;
 
@@ -826,6 +826,7 @@ fn calculate_product(
         let out = [node_feats, &c_tensor].einsum("αki,αki->ki", engine)?;
 
         // 23, 4, 1?
+        // probably they're η_ν
 
         out
     };
