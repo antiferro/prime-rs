@@ -749,6 +749,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         // At least It's possible to use `x.mul(&x)`,
         // which matches what I've written in this project
         // so rewrite is much easier than using EagerTensor maybe?
+        //
+        // So:
+        // `Tensor::from_vec_col_major` -> `trace.from_vec_col_major`
+        //
+        // TracedTensor does not have `shape` and `as_slice` methods.
+        // I don't have to update tenferro pretty
+        // I have to "run" the forward in order to see the intermediate result?
+        // Maybe that's what "traced" means.
     }
 
     Ok(())
