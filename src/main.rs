@@ -1071,7 +1071,7 @@ fn calculate_interaction(
     // Then for each content slice `self` accordingly with size `slice_sizes`.
     //
     // I haven't fully understood the API of CoreOps::gather
-    // but anyways I get the correct tensor
+    // but anyways I get the correct tensor (TODO)
 
     // About the docs.rs of `CoreOps::gather`, where is "the gather test"?
     //
@@ -1246,6 +1246,26 @@ fn calculate_interaction(
         // success!
         // my triple for loops is not elegant though TODO
         // And it might cause issues for autodiff, which I may use for force calculation later.
+
+        println!("edge_index_target");
+        edge_index_target.print()?;
+
+        println!("src");
+        src.print()?;
+
+        println!("message");
+        message.print()?;
+
+        // scatter
+        // docs.rs tenferro-runtime: What is the "`scatter` tests`?
+
+        // edge_index_target [num_e] -> i
+        // src [num_k * 16, num_e]
+        // message [num_k * 16 (:= num_j), num_i]
+        //
+        // message[j, i] = ∑_e src[j, e] δ(edge_index_target[e], i)
+
+        exit(1);
 
         // In the reference implementation (mace-torch),
         // there is a step `truncate_ghosts`.
