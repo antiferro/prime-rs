@@ -722,6 +722,33 @@ fn main() -> Result<(), Box<dyn Error>> {
         // Does `torch.autograd.grad` use
         // all the tensor compute graph from the start
         // of the calculation to calculate force???
+
+        // In a copy of source code of reference implementation (mace-torch)
+        // file mace/modules/utils.py, function `compute_forces`
+        // I inserted this and run it:
+        //
+        // ```
+        // from torchviz import make_dot
+        // make_dot(energy).render("out", format="png")
+        // ```
+        //
+        // It returned very long diagram.
+        // In mace-torch `energy` holds a backprop graph.
+
+        // Maybe I have to rewrite all the code with `tenferro_ad::EagerTensor`
+        //
+        // "variable" and "constant"
+
+        // Or maybe I have to use TracedTensor
+        // `(&x * &x)?` What is this?
+        //
+        // > Prefer using the `*` operator when it reads naturally
+        // > from `https://docs.rs/tenferro-runtime/latest/tenferro_runtime/traced/struct.TracedTensor.html#method.mul`
+        //
+        // So `(&x * &x)?` is a syntactic sugar of `x.mul(&x)?` ?
+        // At least It's possible to use `x.mul(&x)`,
+        // which matches what I've written in this project
+        // so rewrite is much easier than using EagerTensor maybe?
     }
 
     Ok(())
