@@ -1226,6 +1226,7 @@ fn calculate_interaction(
         let x = Tensor::zeros(DType::F64, vec![num_i, 2048])?;
         let x = x
         */
+        /*
         // `scatter_sum` operation
         // consider Using `scatter` of tenferro TODO!
         let mut colmaj = Vec::new();
@@ -1255,6 +1256,7 @@ fn calculate_interaction(
 
         println!("message");
         message.print()?;
+        */
 
         // scatter
         // docs.rs tenferro-runtime: What is the "`scatter` tests`?
@@ -1265,21 +1267,19 @@ fn calculate_interaction(
         //
         // message[j, i] = ∑_e src[j, e] δ(edge_index_target[e], i)
 
-        let message_ = Tensor::zeros(DType::F64, vec![num_k * 16, num_i])?.scatter(
+        let message = Tensor::zeros(DType::F64, vec![num_k * 16, num_i])?.scatter(
             edge_index_target,
             &src,
             ScatterConfig {
                 update_window_dims: vec![0],
                 inserted_window_dims: vec![1],
-                scatter_dims_to_operand_dims: vec![0],
+                scatter_dims_to_operand_dims: vec![1],
                 index_vector_dim: 1,
             },
             engine,
         )?;
-
-        print!("\x1b[92mmessage_\n{}\x1b[39m", message_.format()?);
-
-        exit(1);
+        // Get the desired result by chance after some try-and-error!
+        // TODO: understand the `CoreOps::scatter` API
 
         // In the reference implementation (mace-torch),
         // there is a step `truncate_ghosts`.
