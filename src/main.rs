@@ -10,7 +10,7 @@ use std::process::exit;
 use antiferro_pretty::Pretty;
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
-use tenferro_runtime::{CoreOps, SliceConfig, Tensor};
+use tenferro_runtime::{CoreOps, GatherConfig, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
 use loader::{Interaction, Model, Product};
@@ -1036,6 +1036,39 @@ fn calculate_interaction(
 
         Tensor::from_vec_col_major(vec![num_k, num_e], colmaj)?
     };
+    // edge_index_origin [num_e] -> returns i
+    // node_feats [num_k, num_i]
+    //
+    // x[k, e] = node_feats[k, edge_index_origin[e]]
+
+    print!(
+        "\x1b[91medge_index_origin\n{}\x1b[39m",
+        edge_index_origin.format()?
+    );
+    print!("\x1b[91mnode_feats\n{}\x1b[39m", node_feats.format()?);
+    print!("\x1b[91mx\n{}\x1b[39m", x.format()?);
+
+    let x_ = node_feats.gather(
+        // node_feats: 'operand' in the XLA documentation
+        edge_index_origin, // 'start_indices'
+        GatherConfig {
+            offset_dims: vec![0, 1],
+            collapsed_slice_dims: vec![],
+            start_index_map: vec![1],
+            index_vector_dim: 1,
+            slice_sizes: vec![num_k, 1], // 'slice_sizes'
+        },
+        engine,
+    )?;
+
+    // About the docs.rs of `CoreOps::gather`, where is "the gather test"?
+    //
+    // https://docs.pytorch.org/docs/2.14/generated/torch.gather.html
+    // https://openxla.org/xla/operation_semantics#gather
+    // https://openxla.org/stablehlo/spec#gather
+
+    print!("\x1b[92mx_\n{}\x1b[39m", x_.format()?);
+    exit(1);
 
     // put `print(self._compiled_main_left_right.code) in `forward`
 
