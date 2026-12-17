@@ -136,8 +136,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
 
-        Tensor::from_vec_col_major(vec![model.num_k, num_i], colmaj)?
-    }; // [num_k, num_i]; h^(0) in the paper
+        Tensor::from_vec_col_major(vec![model.num_z, num_i], colmaj)?
+    }; // [num_z, num_i]; h^(0) in the paper
 
     // ==== 2026-11-27 ====
 
@@ -282,18 +282,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ==== 2026-11-29 ====
 
-    let (node_feats, num_k_) = {
-        let num_k_ = model.node_embedding_linear_weight.shape()[0] / model.num_k;
+    let (node_feats, num_k) = {
+        let num_k = model.node_embedding_linear_weight.shape()[0] / model.num_z;
         let weight = model
             .node_embedding_linear_weight
-            .reshape(&[num_k_, model.num_k], &mut engine)?; // [num_k_, num_k] // ??? in the paper
+            .reshape(&[num_k, model.num_z], &mut engine)?; // [num_k, num_z] // ??? in the paper
 
-        let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_k, num_i]
+        let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_z, num_i]
 
-        let a = [&a, &weight].einsum("ki,nk->ni", &mut engine)?; // [num_k_, num_i] // ??? in the paper
+        let a = [&a, &weight].einsum("ki,nk->ni", &mut engine)?; // [num_k, num_i] // ??? in the paper
 
         // The calculation was simple than I expected
-        (a, num_k_)
+        (a, num_k)
     };
 
     // ---- Port edge_attrs ----
@@ -465,8 +465,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         radial.mul(&fcut, &mut engine)?
     }; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
 
-    println!("num_k: {}", model.num_k);
-    println!("num_k_: {}", num_k_);
+    println!("num_z: {}", model.num_z);
+    println!("num_k: {}", num_k);
     println!("num_n: {}", num_n);
     println!("num_i: {}", num_i); // Depends on .xyz.
     println!("num_e: {}", num_e); // Depends on .xyz.
@@ -486,7 +486,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             interaction,
             &model,
             &mut engine,
-            num_k_,
+            num_k,
         )?;
 
         let node_feats = calculate_interaction(
@@ -498,14 +498,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             &edge_attrs,
             num_i,
             interaction,
-            num_k_,
+            num_k,
         )?; // A in the paper
 
         // node_feats.print()?; // [16, 128, num_i]
         // sc.print()?; // [128, num_i]
 
         let node_feats =
-            calculate_product(&node_feats, &node_attrs, &mut engine, num_k_, &sc, product)?;
+            calculate_product(&node_feats, &node_attrs, &mut engine, num_k, &sc, product)?;
 
         // node_feats.print()?; // [128, num_i]
 
@@ -733,7 +733,7 @@ fn calculate_product(
     node_feats: &Tensor,
     node_attrs: &Tensor,
     engine: &mut CpuEngine,
-    num_k_: usize,
+    num_k: usize,
     sc: &Tensor,
     product: &Product,
 ) -> Result<Tensor, Box<dyn Error>> {
@@ -760,10 +760,10 @@ fn calculate_product(
 
         let c_tensor = [
             product.symmetric_contractions_contractions_0_u_matrix_3, // [23("x"), 16, 16, 16]
-            product.symmetric_contractions_contractions_0_weights_max, // [num_k_, 23("x"), num_k("8")]
-            node_attrs,                                                // [num_k("8"), num_i]
+            product.symmetric_contractions_contractions_0_weights_max, // [num_k, 23("x"), num_z]
+            node_attrs,                                               // [num_z, num_i]
         ]
-        .einsum("xαβγ,kx8,8i->αβγki", engine)?; // Probably B in the paper
+        .einsum("xαβγ,kxz,zi->αβγki", engine)?; // Probably B in the paper
 
         let out = [node_feats, &c_tensor].einsum("αki,αβγki->βγki", engine)?;
         // Now I see the pattern among nu=3, 2, and 1
@@ -789,10 +789,10 @@ fn calculate_product(
 
         let c_tensor = [
             product.symmetric_contractions_contractions_0_u_matrix_2, // [4("x"), 16, 16]
-            product.symmetric_contractions_contractions_0_weights_0, // [num_k_, 4("x"), num_k("8")]
-            node_attrs,                                              // [num_k("8"), num_i]
+            product.symmetric_contractions_contractions_0_weights_0,  // [num_k, 4("x"), num_z]
+            node_attrs,                                               // [num_z, num_i]
         ]
-        .einsum("xαβ,kx8,8i->αβki", engine)?;
+        .einsum("xαβ,kxz,zi->αβki", engine)?;
 
         let c_tensor = c_tensor.add(&out, engine)?;
 
@@ -813,8 +813,8 @@ fn calculate_product(
 
         let c_tensor = [
             product.symmetric_contractions_contractions_0_u_matrix_1, // [1("x"), 16]
-            product.symmetric_contractions_contractions_0_weights_1, // [num_k_, 1("x"), num_k("8")]
-            node_attrs,                                              // [num_k("8"), num_i]
+            product.symmetric_contractions_contractions_0_weights_1,  // [num_k, 1("x"), num_z]
+            node_attrs,                                               // [num_z, num_i]
         ]
         .einsum("xα,kx8,8i->αki", engine)?;
 
@@ -842,11 +842,11 @@ fn calculate_product(
 
     // The first term of the RHS of Eq. (12) in the paper
     let result = {
-        let weight = product.linear_weight.reshape(&[num_k_, num_k_], engine)?;
+        let weight = product.linear_weight.reshape(&[num_k, num_k], engine)?;
 
-        let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k_, num_i]
+        let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k, num_i]
 
-        [&weight, &a].einsum("Kk,ki->Ki", engine)? // [num_k_, num_i]
+        [&weight, &a].einsum("Kk,ki->Ki", engine)? // [num_k, num_i]
     };
 
     // Eq. (12) in the paper
@@ -861,7 +861,7 @@ fn calculate_sc(
     interaction: &Interaction,
     model: &Model,
     engine: &mut CpuEngine,
-    num_k_: usize,
+    num_k: usize,
 ) -> Result<Tensor, Box<dyn Error>> {
     // 2026-12-13
 
@@ -874,7 +874,7 @@ fn calculate_sc(
     // compiled graph again.
 
     /*
-    let x1 = node_feats; // [num_k_, num_i]
+    let x1 = node_feats; // [num_k, num_i]
     // ~ broadcast_to
     // ~ reshape
     // ~ reshape_6
@@ -882,33 +882,29 @@ fn calculate_sc(
     // let x1_ = x1.reshape(&[1, 128, num_i], engine); // useless
     // ~ reshape_3
 
-    let x2 = node_attrs; // [num_k("8"), num_i]
+    let x2 = node_attrs; // [num_z, num_i]
     // ~ broadcast_to_1
     // ~ reshape_1
     // ~ reshape_7
 
-    // let x2_ = x2.reshape(&[1, num_k, num_i], engine); // useless
+    // let x2_ = x2.reshape(&[1, num_z, num_i], engine); // useless
     // ~ reshape_4
 
-    let w = interaction.skip_tp_weight; // [16384*num_k (1458176)]
+    let w = interaction.skip_tp_weight; // [16384*num_z (1458176)]
     // ~ reshape_2
     // ~ getitem_4
     */
 
     let w_ = interaction
         .skip_tp_weight
-        .reshape(&[num_k_, model.num_k, num_k_], engine)?;
+        .reshape(&[num_k, model.num_z, num_k], engine)?;
     // ~ reshape_5
 
-    let mul = node_attrs.scale_real(MAGIC_9369, engine)?; // [num_k("8"), num_i]
+    let mul = node_attrs.scale_real(MAGIC_9369, engine)?; // [num_z, num_i]
 
-    let z = [&mul, node_feats].einsum("8i,ki->k8i", engine)?; // ~einsum_1
-    let z = [&z, &w_].einsum("k8i,K8k->Ki", engine)?; // [num_k_, num_i] ~ tensordot
+    let z = [&mul, node_feats].einsum("zi,ki->kzi", engine)?; // ~einsum_1
+    let z = [&z, &w_].einsum("kzi,Kzk->Ki", engine)?; // [num_k, num_i] ~ tensordot
     Ok(z)
-
-    // Probably k and tilded-k are different things in the paper?
-    // Like, k corresponds to num_k_ in my code and tilded-k corresponds to num_k("8") in my code?
-    // Not sure. TODO
 }
 
 #[allow(clippy::too_many_arguments)] // TODO
@@ -921,7 +917,7 @@ fn calculate_interaction(
     edge_attrs: &Tensor,
     num_i: usize,
     interaction: &Interaction,
-    num_k_: usize,
+    num_k: usize,
 ) -> Result<Tensor, Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -933,11 +929,11 @@ fn calculate_interaction(
     let node_feats = {
         let weight = interaction
             .linear_up_weight
-            .reshape(&[num_k_, num_k_], engine)?;
+            .reshape(&[num_k, num_k], engine)?;
 
-        let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k_, num_i]
+        let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k, num_i]
 
-        [&weight, &a].einsum("Kk,ki->Ki", engine)? // [num_k_, num_i]
+        [&weight, &a].einsum("Kk,ki->Ki", engine)? // [num_k, num_i]
     };
 
     // ==== 2026-12-03 ====
@@ -965,7 +961,7 @@ fn calculate_interaction(
     let num_0 = interaction.conv_tp_weights_layer0_weight.shape()[1]; // = num_n
     let num_1 = interaction.conv_tp_weights_layer1_weight.shape()[1];
     let num_2 = interaction.conv_tp_weights_layer2_weight.shape()[1];
-    let num_3 = interaction.conv_tp_weights_layer3_weight.shape()[1]; // = num_k_ * 4
+    let num_3 = interaction.conv_tp_weights_layer3_weight.shape()[1]; // = num_k * 4
 
     // Corresponds to the reference implementation's (Python e3nn's)
     // `/ (self.h_in * self.var_in)**0.5`
@@ -991,7 +987,7 @@ fn calculate_interaction(
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let x = [&w2, &x].einsum("βα,αe->βe", engine)?;
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let tp_weights = [&w3, &x].einsum("βα,αe->βe", engine)?; // [num_k_ * 4, num_e]; R in the paper
+    let tp_weights = [&w3, &x].einsum("βα,αe->βe", engine)?; // [num_k * 4, num_e]; R in the paper
     // correct up to here now.
 
     // ---- Port `mji` ----
@@ -1032,16 +1028,16 @@ fn calculate_interaction(
             let b = node_feats.slice(
                 SliceConfig {
                     starts: vec![0, *i as usize],
-                    limits: vec![num_k_, (*i as usize) + 1],
+                    limits: vec![num_k, (*i as usize) + 1],
                     strides: vec![1, 1],
                 },
                 engine,
-            )?; // [num_k_, 1]
+            )?; // [num_k, 1]
 
             colmaj.extend_from_slice(b.as_slice::<f64>()?);
         }
 
-        Tensor::from_vec_col_major(vec![num_k_, num_e], colmaj)?
+        Tensor::from_vec_col_major(vec![num_k, num_e], colmaj)?
     };
 
     // put `print(self._compiled_main_left_right.code) in `forward`
@@ -1102,62 +1098,62 @@ fn calculate_interaction(
         let b0 = w.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![num_k_, num_e],
+                limits: vec![num_k, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        let b0_ = b0.reshape(&[num_k_, num_e], engine)?;
+        let b0_ = b0.reshape(&[num_k, num_e], engine)?;
 
         let b1 = w.slice(
             SliceConfig {
-                starts: vec![num_k_, 0],
-                limits: vec![num_k_ * 2, num_e],
+                starts: vec![num_k, 0],
+                limits: vec![num_k * 2, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        let b1_ = b1.reshape(&[num_k_, num_e], engine)?;
+        let b1_ = b1.reshape(&[num_k, num_e], engine)?;
 
         let b2 = w.slice(
             SliceConfig {
-                starts: vec![num_k_ * 2, 0],
-                limits: vec![num_k_ * 3, num_e],
+                starts: vec![num_k * 2, 0],
+                limits: vec![num_k * 3, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        let b2_ = b2.reshape(&[num_k_, num_e], engine)?;
+        let b2_ = b2.reshape(&[num_k, num_e], engine)?;
 
         let b3 = w.slice(
             SliceConfig {
-                starts: vec![num_k_ * 3, 0],
-                limits: vec![num_k_ * 4, num_e],
+                starts: vec![num_k * 3, 0],
+                limits: vec![num_k * 4, num_e],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        let b3_ = b3.reshape(&[num_k_, num_e], engine)?;
+        let b3_ = b3.reshape(&[num_k, num_e], engine)?;
 
         // ~~~~ einsums ~~~~
 
         let c0 = [&x1, &b0_].einsum("ke,ke->ke", engine)?;
         let c0 = [&c0, &a0_].einsum("ke,me->mke", engine)?;
-        let c0 = c0.reshape(&[num_k_, num_e], engine)?;
+        let c0 = c0.reshape(&[num_k, num_e], engine)?;
 
         let c1 = [&x1, &b1_].einsum("ke,ke->ke", engine)?;
         let c1 = [&c1, &a1_].einsum("ke,me->mke", engine)?;
-        let c1 = c1.reshape(&[num_k_ * 3, num_e], engine)?;
+        let c1 = c1.reshape(&[num_k * 3, num_e], engine)?;
 
         let c2 = [&x1, &b2_].einsum("ke,ke->ke", engine)?;
         let c2 = [&c2, &a2_].einsum("ke,me->mke", engine)?;
-        let c2 = c2.reshape(&[num_k_ * 5, num_e], engine)?;
+        let c2 = c2.reshape(&[num_k * 5, num_e], engine)?;
 
         let c3 = [&x1, &b3_].einsum("ke,ke->ke", engine)?;
         let c3 = [&c3, &a3_].einsum("ke,me->mke", engine)?;
-        let c3 = c3.reshape(&[num_k_ * 7, num_e], engine)?;
+        let c3 = c3.reshape(&[num_k * 7, num_e], engine)?;
 
-        Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [num_k_ * 16, num_e]
+        Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [num_k * 16, num_e]
     };
     // Finally I have mji
     // ??? in the paper? The name `mji` implies it's Eq. (11)?
@@ -1203,7 +1199,7 @@ fn calculate_interaction(
         // consider Using `scatter` of tenferro TODO!
         let mut colmaj = Vec::new();
         for idx_config_atoms in 0..num_i {
-            for idx_j in 0..(16 * num_k_) {
+            for idx_j in 0..(16 * num_k) {
                 let mut value = 0.0;
                 for (idx_edges, idx_config_atoms_) in index.as_slice::<i32>()?.iter().enumerate() {
                     if (*idx_config_atoms_ as usize) == idx_config_atoms {
@@ -1213,7 +1209,7 @@ fn calculate_interaction(
                 colmaj.push(value);
             }
         }
-        let message = Tensor::from_vec_col_major(vec![16 * num_k_, num_i], colmaj)?;
+        let message = Tensor::from_vec_col_major(vec![16 * num_k, num_i], colmaj)?;
         // success!
         // my triple for loops is not elegant though TODO
         // And it might cause issues for autodiff, which I may use for force calculation later.
@@ -1231,42 +1227,42 @@ fn calculate_interaction(
         let a0 = message.slice(
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![num_k_, num_i],
+                limits: vec![num_k, num_i],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        let a0 = a0.reshape(&[1, num_k_, num_i], engine)?;
+        let a0 = a0.reshape(&[1, num_k, num_i], engine)?;
 
         let a1 = message.slice(
             SliceConfig {
-                starts: vec![num_k_, 0],
-                limits: vec![num_k_ * 4, num_i],
+                starts: vec![num_k, 0],
+                limits: vec![num_k * 4, num_i],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        let a1 = a1.reshape(&[3, num_k_, num_i], engine)?;
+        let a1 = a1.reshape(&[3, num_k, num_i], engine)?;
 
         let a2 = message.slice(
             SliceConfig {
-                starts: vec![num_k_ * 4, 0],
-                limits: vec![num_k_ * 9, num_i],
+                starts: vec![num_k * 4, 0],
+                limits: vec![num_k * 9, num_i],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        let a2 = a2.reshape(&[5, num_k_, num_i], engine)?;
+        let a2 = a2.reshape(&[5, num_k, num_i], engine)?;
 
         let a3 = message.slice(
             SliceConfig {
-                starts: vec![num_k_ * 9, 0],
-                limits: vec![num_k_ * 16, num_i],
+                starts: vec![num_k * 9, 0],
+                limits: vec![num_k * 16, num_i],
                 strides: vec![1, 1],
             },
             engine,
         )?;
-        let a3 = a3.reshape(&[7, num_k_, num_i], engine)?;
+        let a3 = a3.reshape(&[7, num_k, num_i], engine)?;
 
         // ~+~+~+~
 
@@ -1275,49 +1271,49 @@ fn calculate_interaction(
         let b0 = interaction.linear_weight.slice(
             SliceConfig {
                 starts: vec![0],
-                limits: vec![num_k_ * num_k_],
+                limits: vec![num_k * num_k],
                 strides: vec![1],
             },
             engine,
         )?;
-        let b0 = b0.reshape(&[num_k_, num_k_], engine)?;
+        let b0 = b0.reshape(&[num_k, num_k], engine)?;
 
         let b1 = interaction.linear_weight.slice(
             SliceConfig {
-                starts: vec![num_k_ * num_k_],
-                limits: vec![num_k_ * num_k_ * 2],
+                starts: vec![num_k * num_k],
+                limits: vec![num_k * num_k * 2],
                 strides: vec![1],
             },
             engine,
         )?;
-        let b1 = b1.reshape(&[num_k_, num_k_], engine)?;
+        let b1 = b1.reshape(&[num_k, num_k], engine)?;
 
         let b2 = interaction.linear_weight.slice(
             SliceConfig {
-                starts: vec![num_k_ * num_k_ * 2],
-                limits: vec![num_k_ * num_k_ * 3],
+                starts: vec![num_k * num_k * 2],
+                limits: vec![num_k * num_k * 3],
                 strides: vec![1],
             },
             engine,
         )?;
-        let b2 = b2.reshape(&[num_k_, num_k_], engine)?;
+        let b2 = b2.reshape(&[num_k, num_k], engine)?;
 
         let b3 = interaction.linear_weight.slice(
             SliceConfig {
-                starts: vec![num_k_ * num_k_ * 3],
-                limits: vec![num_k_ * num_k_ * 4],
+                starts: vec![num_k * num_k * 3],
+                limits: vec![num_k * num_k * 4],
                 strides: vec![1],
             },
             engine,
         )?;
-        let b3 = b3.reshape(&[num_k_, num_k_], engine)?;
+        let b3 = b3.reshape(&[num_k, num_k], engine)?;
 
         // =-=-=-=-=-=-=
 
-        let a0 = a0.scale_real(MAGIC_8838, engine)?; // [1, num_k_, num_i]
-        let a1 = a1.scale_real(MAGIC_8838, engine)?; // [3, num_k_, num_i]
-        let a2 = a2.scale_real(MAGIC_8838, engine)?; // [5, num_k_, num_i]
-        let a3 = a3.scale_real(MAGIC_8838, engine)?; // [7, num_k_, num_i]
+        let a0 = a0.scale_real(MAGIC_8838, engine)?; // [1, num_k, num_i]
+        let a1 = a1.scale_real(MAGIC_8838, engine)?; // [3, num_k, num_i]
+        let a2 = a2.scale_real(MAGIC_8838, engine)?; // [5, num_k, num_i]
+        let a3 = a3.scale_real(MAGIC_8838, engine)?; // [7, num_k, num_i]
 
         // =-=-=-=-=-=-=
 
@@ -1329,10 +1325,10 @@ fn calculate_interaction(
         // ```
 
         // But I'm computing in colmaj!
-        let x0 = [&b0, &a0].einsum("Kk,mki->mKi", engine)?; // [1, num_k_, num_i]
-        let x1 = [&b1, &a1].einsum("Kk,mki->mKi", engine)?; // [3, num_k_, num_i]
-        let x2 = [&b2, &a2].einsum("Kk,mki->mKi", engine)?; // [5, num_k_, num_i]
-        let x3 = [&b3, &a3].einsum("Kk,mki->mKi", engine)?; // [7, num_k_, num_i]
+        let x0 = [&b0, &a0].einsum("Kk,mki->mKi", engine)?; // [1, num_k, num_i]
+        let x1 = [&b1, &a1].einsum("Kk,mki->mKi", engine)?; // [3, num_k, num_i]
+        let x2 = [&b2, &a2].einsum("Kk,mki->mKi", engine)?; // [5, num_k, num_i]
+        let x3 = [&b3, &a3].einsum("Kk,mki->mKi", engine)?; // [7, num_k, num_i]
 
         // TODO: By the way, where is η?
 

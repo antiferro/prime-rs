@@ -119,7 +119,7 @@ pub struct Model<'a> {
     pub scale: &'a Tensor,
     pub shift: &'a Tensor,
 
-    pub num_k: usize, // N_channels in the paper or may be it's not maybe I'm confusing. Perhaps 128 IS the num_k? TODO
+    pub num_z: usize, // N_elements in the paper
 }
 
 impl<'a> Model<'a> {
@@ -133,10 +133,10 @@ impl<'a> Model<'a> {
         }
 
         let atomic_numbers = get_tensor(tensors, "atomic_numbers")?;
-        let num_k = *atomic_numbers
+        let num_z = *atomic_numbers
             .shape()
             .first()
-            .ok_or("failed to obtain num_k")?;
+            .ok_or("failed to obtain num_z")?;
 
         Ok(Self {
             r_max: *get_tensor(tensors, "r_max")?.get(&[])?,
@@ -153,7 +153,7 @@ impl<'a> Model<'a> {
             scale: get_tensor(tensors, "scale_shift.scale")?,
             shift: get_tensor(tensors, "scale_shift.shift")?,
 
-            num_k,
+            num_z,
         })
     }
 }
