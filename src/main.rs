@@ -1014,6 +1014,7 @@ fn calculate_interaction(
 
     // ==== 2026-12-06 ====
 
+    /*
     // `node_feats[edge_index[0]]`
     let x = {
         // TODO: This is not elegant; Can I use tenferro slice and gather instead?
@@ -1048,18 +1049,29 @@ fn calculate_interaction(
     print!("\x1b[91mnode_feats\n{}\x1b[39m", node_feats.format()?);
     print!("\x1b[91mx\n{}\x1b[39m", x.format()?);
 
-    let x_ = node_feats.gather(
+    */
+    let x = node_feats.gather(
         // node_feats: 'operand' in the XLA documentation
         edge_index_origin, // 'start_indices'
         GatherConfig {
-            offset_dims: vec![0, 1],
-            collapsed_slice_dims: vec![],
+            offset_dims: vec![0],
+            collapsed_slice_dims: vec![1],
             start_index_map: vec![1],
             index_vector_dim: 1,
             slice_sizes: vec![num_k, 1], // 'slice_sizes'
         },
         engine,
     )?;
+    // Okay
+    // The `indices` (`edge_index_origin` here) is a
+    // 1 (index_vector_dim) dimensional tensor.
+    // Each content in `indices` is the index to
+    // a column (i.e., 1st index (0-based), collapsed_slice_dims).
+    // of `self` (`node_feats` here).
+    // Then for each content slice `self` accordingly with size `slice_sizes`.
+    //
+    // I haven't fully understood the API of CoreOps::gather
+    // but anyways I get the correct tensor
 
     // About the docs.rs of `CoreOps::gather`, where is "the gather test"?
     //
@@ -1067,8 +1079,7 @@ fn calculate_interaction(
     // https://openxla.org/xla/operation_semantics#gather
     // https://openxla.org/stablehlo/spec#gather
 
-    print!("\x1b[92mx_\n{}\x1b[39m", x_.format()?);
-    exit(1);
+    // print!("\x1b[92mx_\n{}\x1b[39m", x_.format()?);
 
     // put `print(self._compiled_main_left_right.code) in `forward`
 
