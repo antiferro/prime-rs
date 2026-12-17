@@ -753,13 +753,15 @@ fn calculate_product(
         // let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
 
         // The ν = 3 term of Eq (11) in the paper
-        let mut out = [
-            product.symmetric_contractions_contractions_0_u_matrix_3, // [23, 16, 16, 16]
-            x,                                                        // [16, num_k_, num_i]
-            product.symmetric_contractions_contractions_0_weights_max, // [num_k_, 23, num_k("8")]
-            y,                                                        // [num_k("8"), num_i]
+        let c_tensor = [
+            product.symmetric_contractions_contractions_0_u_matrix_3, // [23("x"), 16, 16, 16]
+            product.symmetric_contractions_contractions_0_weights_max, // [num_k_, 23("x"), num_k("8")]
+            y,                                                         // [num_k("8"), num_i]
         ]
-        .einsum("αγεδ,γβi,βα8,8i->εδβi", engine)?; // Probably B in the paper
+        .einsum("xγβα,kx8,8i->γβαki", engine)?; // Probably B in the paper
+
+        let mut out = [&c_tensor, x].einsum("γβαki,γki->βαki", engine)?;
+        // Now I see the pattern among nu=3, 2, and 1
 
         // ==== 2026-12-15 ====
 
@@ -782,11 +784,11 @@ fn calculate_product(
             */
 
             let c_tensor = [
-                product.symmetric_contractions_contractions_0_u_matrix_2, // [4, 16, 16]
-                product.symmetric_contractions_contractions_0_weights_0,  // [num_k_, 4, num_k("8")]
-                y,                                                        // [num_k("8"), num_i]
+                product.symmetric_contractions_contractions_0_u_matrix_2, // [4("x"), 16, 16]
+                product.symmetric_contractions_contractions_0_weights_0, // [num_k_, 4("x"), num_k("8")]
+                y,                                                       // [num_k("8"), num_i]
             ]
-            .einsum("αδγ,βα8,8i->δγβi", engine)?;
+            .einsum("xβα,kx8,8i->βαki", engine)?;
 
             let c_tensor = c_tensor.add(&out, engine)?;
 
@@ -807,18 +809,12 @@ fn calculate_product(
             )];
             */
 
-            println!("\x1b[91m");
-            product
-                .symmetric_contractions_contractions_0_u_matrix_1
-                .print()?;
-            println!("\x1b[39m");
-
             let c_tensor = [
-                product.symmetric_contractions_contractions_0_u_matrix_1, // [1, 16]
-                product.symmetric_contractions_contractions_0_weights_1,  // [num_k_, 1, num_k("8")]
-                y,
+                product.symmetric_contractions_contractions_0_u_matrix_1, // [1("x"), 16]
+                product.symmetric_contractions_contractions_0_weights_1, // [num_k_, 1("x"), num_k("8")]
+                y,                                                       // [num_k("8"), num_i]
             ]
-            .einsum("αγ,βα8,8i->γβi", engine)?;
+            .einsum("xγ,kx8,8i->γki", engine)?;
 
             let c_tensor = c_tensor.add(&out, engine)?;
 
