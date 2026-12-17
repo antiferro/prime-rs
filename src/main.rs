@@ -318,9 +318,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The result forces and energy should not change.
 
     // TODO: some xyz files have pbc (periodic boundary condition)
-    let (num_e, edge_index, lengths, vectors) = {
-        let mut indices1 = Vec::new();
-        let mut indices2 = Vec::new();
+    let (num_e, edge_index_origin, edge_index_target, lengths, vectors) = {
+        let mut edge_index_origin_colmaj = Vec::new();
+        let mut edge_index_target_colmaj = Vec::new();
         let mut lengths_colmaj = Vec::new();
         let mut vectors_colmaj = Vec::new();
         let mut num_e = 0;
@@ -341,8 +341,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     continue;
                 }
 
-                indices1.push(index1 as i32);
-                indices2.push(index2 as i32);
+                edge_index_origin_colmaj.push(index1 as i32);
+                edge_index_target_colmaj.push(index2 as i32);
                 lengths_colmaj.push(length);
                 vectors_colmaj.push(delta_x);
                 vectors_colmaj.push(delta_y);
@@ -351,13 +351,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
 
-        let mut edge_index_colmaj = Vec::new();
-        edge_index_colmaj.append(&mut indices1);
-        edge_index_colmaj.append(&mut indices2);
-
         (
             num_e,
-            Tensor::from_vec_col_major(vec![num_e, 2], edge_index_colmaj)?,
+            Tensor::from_vec_col_major(vec![num_e], edge_index_origin_colmaj)?,
+            Tensor::from_vec_col_major(vec![num_e], edge_index_target_colmaj)?,
             Tensor::from_vec_col_major(vec![1, num_e], lengths_colmaj)?, // [1, num_e]; regular r in the paper
             Tensor::from_vec_col_major(vec![3, num_e], vectors_colmaj)?, // [3, num_e]; bold r in the paper
         )
@@ -493,12 +490,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             &node_feats_,
             &mut engine,
             &edge_feats,
-            &edge_index,
             num_e,
             &edge_attrs,
             num_i,
             interaction,
             num_k,
+            &edge_index_origin,
+            &edge_index_target,
         )?; // A in the paper
 
         // node_feats.print()?; // [16, 128, num_i]
@@ -920,12 +918,13 @@ fn calculate_interaction(
     node_feats: &Tensor,
     engine: &mut CpuEngine,
     edge_feats: &Tensor,
-    edge_index: &Tensor,
     num_e: usize,
     edge_attrs: &Tensor,
     num_i: usize,
     interaction: &Interaction,
     num_k: usize,
+    edge_index_origin: &Tensor,
+    edge_index_target: &Tensor,
 ) -> Result<Tensor, Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -1020,17 +1019,7 @@ fn calculate_interaction(
         // TODO: This is not elegant; Can I use tenferro slice and gather instead?
         let mut colmaj = Vec::new();
 
-        // Get the edge "sender" atom indices.
-        let edge_index_0 = edge_index.slice(
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![num_e, 1],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?; // [num_e(130), 1]
-
-        for i in edge_index_0.as_slice::<i32>()? {
+        for i in edge_index_origin.as_slice::<i32>()? {
             // The "slice" in the above line (Rust slice) and
             // the "slice" in the below line (tenferro slice operation) are different concepts.
             let b = node_feats.slice(
@@ -1181,16 +1170,6 @@ fn calculate_interaction(
     // Perhaps this is the "message-passing"
 
     let message = {
-        let index = edge_index.slice(
-            SliceConfig {
-                starts: vec![0, 1],
-                limits: vec![num_e, 2],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?; // [1, num_e]
-        let index = index.reshape(&[num_e], engine)?; // [num_e]
-
         /*
         let index = index.broadcast_in_dim(&[2048, num_e], &[1], engine)?; // [2048, num_e]
         println!("index");
@@ -1209,7 +1188,9 @@ fn calculate_interaction(
         for idx_config_atoms in 0..num_i {
             for idx_j in 0..(16 * num_k) {
                 let mut value = 0.0;
-                for (idx_edges, idx_config_atoms_) in index.as_slice::<i32>()?.iter().enumerate() {
+                for (idx_edges, idx_config_atoms_) in
+                    edge_index_target.as_slice::<i32>()?.iter().enumerate()
+                {
                     if (*idx_config_atoms_ as usize) == idx_config_atoms {
                         value += src.get(&[idx_j, idx_edges])?;
                     }
