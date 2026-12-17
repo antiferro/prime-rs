@@ -480,7 +480,14 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     for (interaction, product) in zip(&model.interactions, &model.products) {
         // The second term of the RHS of Eq. (12) in the paper
-        let sc = calculate_sc(&node_feats_, &node_attrs, interaction, &model, &mut engine)?;
+        let sc = calculate_sc(
+            &node_feats_,
+            &node_attrs,
+            interaction,
+            &model,
+            &mut engine,
+            num_k_,
+        )?;
 
         let node_feats = calculate_interaction(
             &node_feats_,
@@ -854,6 +861,7 @@ fn calculate_sc(
     interaction: &Interaction,
     model: &Model,
     engine: &mut CpuEngine,
+    num_k_: usize,
 ) -> Result<Tensor, Box<dyn Error>> {
     // 2026-12-13
 
@@ -865,7 +873,8 @@ fn calculate_sc(
     //
     // compiled graph again.
 
-    let x1 = node_feats; // [128, num_i]
+    /*
+    let x1 = node_feats; // [num_k_, num_i]
     // ~ broadcast_to
     // ~ reshape
     // ~ reshape_6
@@ -873,7 +882,7 @@ fn calculate_sc(
     // let x1_ = x1.reshape(&[1, 128, num_i], engine); // useless
     // ~ reshape_3
 
-    let x2 = node_attrs; // [num_k, num_i]
+    let x2 = node_attrs; // [num_k("8"), num_i]
     // ~ broadcast_to_1
     // ~ reshape_1
     // ~ reshape_7
@@ -884,21 +893,22 @@ fn calculate_sc(
     let w = interaction.skip_tp_weight; // [16384*num_k (1458176)]
     // ~ reshape_2
     // ~ getitem_4
-
-    let w_ = w.reshape(&[128, model.num_k, 128], engine)?;
-    // ~ reshape_5
-
-    /*
-    x1.print()?;
-    x2.print()?;
-    w.print()?;
     */
 
-    let mul = x2.scale_real(MAGIC_9369, engine)?;
+    let w_ = interaction
+        .skip_tp_weight
+        .reshape(&[num_k_, model.num_k, num_k_], engine)?;
+    // ~ reshape_5
 
-    let z = [&mul, x1].einsum("bc,ac->abc", engine)?; // ~einsum_1
-    let z = [&z, &w_].einsum("ψφα,βφψ->βα", engine)?; // [128, num_i] ~ tensordot
+    let mul = node_attrs.scale_real(MAGIC_9369, engine)?; // [num_k("8"), num_i]
+
+    let z = [&mul, node_feats].einsum("8i,ki->k8i", engine)?; // ~einsum_1
+    let z = [&z, &w_].einsum("k8i,K8k->Ki", engine)?; // [num_k_, num_i] ~ tensordot
     Ok(z)
+
+    // Probably k and tilded-k are different things in the paper?
+    // Like, k corresponds to num_k_ in my code and tilded-k corresponds to num_k("8") in my code?
+    // Not sure. TODO
 }
 
 #[allow(clippy::too_many_arguments)] // TODO
