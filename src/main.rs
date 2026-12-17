@@ -742,9 +742,6 @@ fn calculate_product(
     // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
 
     let node_feats = {
-        let x = &node_feats; // [16, num_k_, num_i]
-        let y = &node_attrs; // [num_k(89 "8"), num_i]
-
         // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
         // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
         // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
@@ -752,15 +749,16 @@ fn calculate_product(
 
         // let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
 
-        // The ν = 3 term of Eq (11) in the paper
+        // ---- The ν = 3 term of Eq (11) in the paper ----
+
         let c_tensor = [
             product.symmetric_contractions_contractions_0_u_matrix_3, // [23("x"), 16, 16, 16]
             product.symmetric_contractions_contractions_0_weights_max, // [num_k_, 23("x"), num_k("8")]
-            y,                                                         // [num_k("8"), num_i]
+            node_attrs,                                                // [num_k("8"), num_i]
         ]
-        .einsum("xγβα,kx8,8i->γβαki", engine)?; // Probably B in the paper
+        .einsum("xαβγ,kx8,8i->αβγki", engine)?; // Probably B in the paper
 
-        let mut out = [&c_tensor, x].einsum("γβαki,γki->βαki", engine)?;
+        let out = [node_feats, &c_tensor].einsum("αki,αβγki->βγki", engine)?;
         // Now I see the pattern among nu=3, 2, and 1
 
         // ==== 2026-12-15 ====
@@ -771,57 +769,53 @@ fn calculate_product(
         // I've not checked the other models yet and the number may or may not vary.
         // let loop_times = 2;
 
-        {
-            // The ν = 2 term of Eq (11) in the paper
+        // ---- The ν = 2 term of Eq (11) in the paper ----
 
-            // let i = 0;
+        // let i = 0;
 
-            /*
-            let x__ = &model[&format!(
-                "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
-                correlation - i - 1
-            )];
-            */
+        /*
+        let x__ = &model[&format!(
+            "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
+            correlation - i - 1
+        )];
+        */
 
-            let c_tensor = [
-                product.symmetric_contractions_contractions_0_u_matrix_2, // [4("x"), 16, 16]
-                product.symmetric_contractions_contractions_0_weights_0, // [num_k_, 4("x"), num_k("8")]
-                y,                                                       // [num_k("8"), num_i]
-            ]
-            .einsum("xβα,kx8,8i->βαki", engine)?;
+        let c_tensor = [
+            product.symmetric_contractions_contractions_0_u_matrix_2, // [4("x"), 16, 16]
+            product.symmetric_contractions_contractions_0_weights_0, // [num_k_, 4("x"), num_k("8")]
+            node_attrs,                                              // [num_k("8"), num_i]
+        ]
+        .einsum("xαβ,kx8,8i->αβki", engine)?;
 
-            let c_tensor = c_tensor.add(&out, engine)?;
+        let c_tensor = c_tensor.add(&out, engine)?;
 
-            // print(contract_features.code)
-            // It's just an einsum
-            out = [&c_tensor, x].einsum("cdki,cki->dki", engine)?;
-        }
+        // print(contract_features.code)
+        // It's just an einsum
+        let out = [node_feats, &c_tensor].einsum("αki,αβki->βki", engine)?;
 
-        {
-            // The ν = 1 term of the Eq (11) in the paper
+        // ---- The ν = 1 term of the Eq (11) in the paper ----
 
-            // let i = 1;
+        // let i = 1;
 
-            /*
-            let x__ = &model[&format!(
-                "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
-                correlation - i - 1
-            )];
-            */
+        /*
+        let x__ = &model[&format!(
+            "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
+            correlation - i - 1
+        )];
+        */
 
-            let c_tensor = [
-                product.symmetric_contractions_contractions_0_u_matrix_1, // [1("x"), 16]
-                product.symmetric_contractions_contractions_0_weights_1, // [num_k_, 1("x"), num_k("8")]
-                y,                                                       // [num_k("8"), num_i]
-            ]
-            .einsum("xγ,kx8,8i->γki", engine)?;
+        let c_tensor = [
+            product.symmetric_contractions_contractions_0_u_matrix_1, // [1("x"), 16]
+            product.symmetric_contractions_contractions_0_weights_1, // [num_k_, 1("x"), num_k("8")]
+            node_attrs,                                              // [num_k("8"), num_i]
+        ]
+        .einsum("xα,kx8,8i->αki", engine)?;
 
-            let c_tensor = c_tensor.add(&out, engine)?;
+        let c_tensor = c_tensor.add(&out, engine)?;
 
-            // print(contract_features.code)
-            // It's just an einsum again
-            out = [x, &c_tensor].einsum("cba,cba->ba", engine)?;
-        }
+        // print(contract_features.code)
+        // It's just an einsum again
+        let out = [node_feats, &c_tensor].einsum("αki,αki->ki", engine)?;
 
         // 23, 4, 1?
 
