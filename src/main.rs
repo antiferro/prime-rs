@@ -1287,16 +1287,6 @@ fn calculate_interaction(
 
     // ==== 2026-12-04 ====
 
-    // edge_feats [num_n, num_e]
-    let x = [&w0, edge_feats].einsum("βn,ne->βe", engine)?;
-    let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let x = [&w1, &x].einsum("βα,αe->βe", engine)?;
-    let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let x = [&w2, &x].einsum("βα,αe->βe", engine)?;
-    let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
-    let tp_weights = [&w3, &x].einsum("βα,αe->βe", engine)?; // [num_k * 4, num_e]; R in the paper
-    // correct up to here now.
-
     let e_tp_weights = runtime.with_eager_session(engine, |s| {
         let x = s.einsum(&[&e_w0, e_edge_feats], "βn,ne->βe")?;
         let x = s.silu(&x)?;
@@ -1309,28 +1299,7 @@ fn calculate_interaction(
         let x = s.scale_real(&x, MAGIC_1679)?;
         s.einsum(&[&e_w3, &x], "βα,αe->βe") // [num_k * 4, num_e]; R in the paper
     })?;
-
-    let tp_weights_ = e_tp_weights.tensor_read().as_tensor().unwrap();
-    println!("\x1b[90mSTART\x1b[39m");
-    for n in 0..(num_k * 4) {
-        for e in 0..num_e {
-            let a: f64 = *tp_weights.get(&[n, e])?;
-            let b: f64 = *tp_weights_.get(&[n, e])?;
-            /*
-            if (a - b).abs() <= 1e-9 {
-                print!("\x1b[32m+\x1b[39m");
-            } else {
-                print!("\x1b[31mX\x1b[39m");
-            }
-            */
-            if (a - b).abs() >= 1e-9 {
-                println!("\x1b[31m{n}, {e}\x1b[39m");
-            }
-        }
-        // println!();
-    }
-    println!("\x1b[90mEND\x1b[39m");
-    exit(1);
+    let tp_weights = e_tp_weights.tensor_read().as_tensor().unwrap();
 
     // ---- Port `mji` ----
 
@@ -1533,6 +1502,184 @@ fn calculate_interaction(
     };
     // Finally I have mji
     // ??? in the paper? The name `mji` implies it's Eq. (11)?
+
+    let e_mji = runtime.with_eager_session(engine, |s| {
+        let edge_index_origin = s.constant_from(edge_index_origin.duplicate()?)?;
+
+        let x = s.gather(
+            // node_feats: 'operand' in the XLA documentation
+            &e_node_feats,
+            &edge_index_origin, // 'start_indices'
+            GatherConfig {
+                offset_dims: vec![0],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![num_k, 1], // 'slice_sizes'
+            },
+        )?;
+        // Okay
+        // The `indices` (`edge_index_origin` here) is a
+        // 1 (index_vector_dim) dimensional tensor.
+        // Each content in `indices` is the index to
+        // a column (i.e., 1st index (0-based), collapsed_slice_dims).
+        // of `self` (`node_feats` here).
+        // Then for each content slice `self` accordingly with size `slice_sizes`.
+        //
+        // I haven't fully understood the API of CoreOps::gather
+        // but anyways I get the correct tensor (TODO)
+
+        // About the docs.rs of `CoreOps::gather`, where is "the gather test"?
+        //
+        // https://docs.pytorch.org/docs/2.14/generated/torch.gather.html
+        // https://openxla.org/xla/operation_semantics#gather
+        // https://openxla.org/stablehlo/spec#gather
+
+        // print!("\x1b[92mx_\n{}\x1b[39m", x_.format()?);
+
+        // put `print(self._compiled_main_left_right.code) in `forward`
+
+        // ==== 2026-12-09 ====
+
+        // ==== 2026-12-10 ====
+
+        let mji = {
+            let x1 = x;
+            let x2 = e_edge_attrs; // called "y" in Python e3nn source; Y in the paper
+            let w = e_tp_weights; // called "real_weight" in Python e3nn source
+
+            // ~~~~ slices of x2 ~~~~
+
+            let a0 = s.slice(
+                &x2,
+                SliceConfig {
+                    starts: vec![0, 0],
+                    limits: vec![1, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a0_ = s.reshape(&a0, &[1, num_e])?;
+
+            let a1 = s.slice(
+                &x2,
+                SliceConfig {
+                    starts: vec![1, 0],
+                    limits: vec![4, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a1_ = s.reshape(&a1, &[3, num_e])?;
+
+            let a2 = s.slice(
+                &x2,
+                SliceConfig {
+                    starts: vec![4, 0],
+                    limits: vec![9, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a2_ = s.reshape(&a2, &[5, num_e])?;
+
+            let a3 = s.slice(
+                &x2,
+                SliceConfig {
+                    starts: vec![9, 0],
+                    limits: vec![16, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a3_ = s.reshape(&a3, &[7, num_e])?;
+
+            // ~~~~ slices of w ~~~~
+
+            let b0 = s.slice(
+                &w,
+                SliceConfig {
+                    starts: vec![0, 0],
+                    limits: vec![num_k, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let b0_ = s.reshape(&b0, &[num_k, num_e])?;
+
+            let b1 = s.slice(
+                &w,
+                SliceConfig {
+                    starts: vec![num_k, 0],
+                    limits: vec![num_k * 2, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let b1_ = s.reshape(&b1, &[num_k, num_e])?;
+
+            let b2 = s.slice(
+                &w,
+                SliceConfig {
+                    starts: vec![num_k * 2, 0],
+                    limits: vec![num_k * 3, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let b2_ = s.reshape(&b2, &[num_k, num_e])?;
+
+            let b3 = s.slice(
+                &w,
+                SliceConfig {
+                    starts: vec![num_k * 3, 0],
+                    limits: vec![num_k * 4, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let b3_ = s.reshape(&b3, &[num_k, num_e])?;
+
+            // ~~~~ einsums ~~~~
+
+            let c0 = s.einsum(&[&x1, &b0_], "ke,ke->ke")?;
+            let c0 = s.einsum(&[&c0, &a0_], "ke,me->mke")?;
+            let c0 = s.reshape(&c0, &[num_k, num_e])?;
+
+            let c1 = s.einsum(&[&x1, &b1_], "ke,ke->ke")?;
+            let c1 = s.einsum(&[&c1, &a1_], "ke,me->mke")?;
+            let c1 = s.reshape(&c1, &[num_k * 3, num_e])?;
+
+            let c2 = s.einsum(&[&x1, &b2_], "ke,ke->ke")?;
+            let c2 = s.einsum(&[&c2, &a2_], "ke,me->mke")?;
+            let c2 = s.reshape(&c2, &[num_k * 5, num_e])?;
+
+            let c3 = s.einsum(&[&x1, &b3_], "ke,ke->ke")?;
+            let c3 = s.einsum(&[&c3, &a3_], "ke,me->mke")?;
+            let c3 = s.reshape(&c3, &[num_k * 7, num_e])?;
+
+            s.concatenate(&[&c0, &c1, &c2, &c3], 0) // [num_k * 16, num_e]
+        };
+        // Finally I have mji
+        // ??? in the paper? The name `mji` implies it's Eq. (11)?
+        //
+        mji
+    })?;
+
+    let mji_ = e_mji.tensor_read().as_tensor().unwrap();
+    println!("\x1b[90mSTART\x1b[39m");
+    for n in 0..(num_k * 4) {
+        for e in 0..num_e {
+            let a: f64 = *mji.get(&[n, e])?;
+            let b: f64 = *mji_.get(&[n, e])?;
+            /*
+            if (a - b).abs() <= 1e-9 {
+                print!("\x1b[32m+\x1b[39m");
+            } else {
+                print!("\x1b[31mX\x1b[39m");
+            }
+            */
+            // if (a - b).abs() >= 1e-9 {
+            if a != b {
+                println!("\x1b[31m{n}, {e}\x1b[39m");
+            }
+        }
+        // println!();
+    }
+    println!("\x1b[90mEND\x1b[39m");
+    exit(1);
 
     // ==== 2026-11-11 ====
 
