@@ -8,6 +8,7 @@ use std::iter::zip;
 use std::process::exit;
 
 use antiferro_pretty::Pretty;
+use tenferro_ad::EagerRuntime;
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
 use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
@@ -85,6 +86,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // I guess not all of them are needed for every configuration.
     // I'll implement them when I found that they are needed.
 
+    let runtime = EagerRuntime::new()?;
     let mut engine = CpuEngine::serial();
 
     // I'll port `node_e0`.
@@ -101,6 +103,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Tensor::from_vec_col_major(vec![3, num_i], colmaj)?
     }; // [3, num_i]; r in the paper
+    let _e_positions = runtime.variable_from(positions.duplicate()?)?;
 
     let config_atomic_numbers = {
         // TODO: Froze the map.
@@ -318,6 +321,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The result forces and energy should not change.
 
     // TODO: some xyz files have pbc (periodic boundary condition)
+    // TODO: I need to change this to take numbers from the positions tensor
+    // instead of creating them from `Atoms`.
     let (num_e, edge_index_origin, edge_index_target, lengths, vectors) = {
         let mut edge_index_origin_colmaj = Vec::new();
         let mut edge_index_target_colmaj = Vec::new();
