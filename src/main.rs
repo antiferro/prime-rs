@@ -4,6 +4,7 @@ mod xyz;
 
 use std::collections::HashMap;
 use std::error::Error;
+use std::io::Write;
 use std::iter::zip;
 use std::process::exit;
 
@@ -449,13 +450,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         Tensor::from_vec_col_major(vec![num_y, num_e], colmaj_sci)?
     }; // [num_y, num_e]; Y in the paper
     // edge_attrs.print()?;
-    println!("{:?}", edge_attrs.shape());
-    for j in 0..16 {
-        for i in 0..num_e {
-            print!("{:>10.3e} ", edge_attrs.get::<f64>(&[j, i])?);
-        }
-        println!();
-    }
 
     // In reference implementation (mace-torch),
     // edge_attrs carries grad graph.
@@ -509,6 +503,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let uz = z.div(&lengths, &mut engine)?;
         println!("---- C ----");
 
+        uz.print()?;
+
         // Revive the code from commit 3cec635.
         // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
         // for the formulae of Ylm.
@@ -543,7 +539,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .sub(
                 &ux.mul(&ux, &mut engine)?.scale_real(0.5, &mut engine)?,
                 &mut engine,
-            )?;
+            )?
+            .scale_real((5.0f64).sqrt(), &mut engine)?;
         // let y23 = (15.0f64).sqrt() * ey * ez;
         let y23 = uy
             .mul(&uz, &mut engine)?
@@ -563,7 +560,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let y30 = y20
             .mul(&uz, &mut engine)?
             .add(&y24.mul(&ux, &mut engine)?, &mut engine)?
-            .scale_real((42.0f64).sqrt(), &mut engine)?;
+            .scale_real((42.0f64).sqrt() / 6.0, &mut engine)?;
         // let y31 = (7.0f64).sqrt() * y20 * ey;
         let y31 = y20
             .mul(&uy, &mut engine)?
@@ -575,7 +572,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .sub(&ux.mul(&ux, &mut engine)?, &mut engine)?
             .sub(&uz.mul(&uz, &mut engine)?, &mut engine)?
             .mul(&ux, &mut engine)?
-            .scale_real(168.0, &mut engine)?;
+            .scale_real((168.0f64).sqrt() / 8.0, &mut engine)?;
         // let y33 = (7.0f64).sqrt() / 2.0 * ey * (2.0 * ey * ey - 3.0 * ex * ex - 3.0 * ez * ez);
         let y33 = uy
             .mul(&uy, &mut engine)?
@@ -619,12 +616,31 @@ fn main() -> Result<(), Box<dyn Error>> {
             &mut engine,
         )?
     }; // [16, num_e]
-    println!("---- 4 ----");
-    println!("{:?}", edge_attrs_.shape());
     for j in 0..16 {
+        /*
         for i in 0..num_e {
-            print!("{:>10.3e} ", edge_attrs_.get::<f64>(&[j, i])?);
+            print!("{:>10.3} ", edge_attrs.get::<f64>(&[j, i])?);
         }
+        for i in 0..num_e {
+            print!(
+                "\x1b[91m{:>10.3}\x1b[39m ",
+                edge_attrs_.get::<f64>(&[j, i])?
+            );
+        }
+        */
+
+        for i in 0..num_e {
+            let a: f64 = *edge_attrs.get(&[j, i])?;
+            let b: f64 = *edge_attrs_.get(&[j, i])?;
+
+            if (a - b).abs() < 1.0e-9 {
+                print!("\x1b[92m+\x1b[39m");
+            } else {
+                print!("\x1b[91mX\x1b[39m");
+            }
+            std::io::stdout().flush()?;
+        }
+
         println!();
     }
 
