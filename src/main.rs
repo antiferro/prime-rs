@@ -681,7 +681,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut node_feats_list = Vec::new();
 
-    let mut node_feats_ = node_feats;
+    // let mut node_feats_ = node_feats;
 
     for (interaction, product) in zip(&model.interactions, &model.products) {
         // The second term of the RHS of Eq. (12) in the paper
@@ -695,14 +695,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             &runtime,
         )?;
 
-        let node_feats = calculate_interaction(
-            &node_feats_,
+        let e_node_feats = calculate_interaction(
             &e_node_feats,
             &mut engine,
-            edge_feats,
             &e_edge_feats,
             num_e,
-            edge_attrs,
             &e_edge_attrs,
             num_i,
             interaction,
@@ -712,20 +709,31 @@ fn main() -> Result<(), Box<dyn Error>> {
             &runtime,
         )?; // A in the paper
 
+        let node_feats = e_node_feats.tensor_read().as_tensor().unwrap();
+
         // node_feats.print()?; // [16, 128, num_i]
         // sc.print()?; // [128, num_i]
         //
-        /*
 
-        let node_feats =
-            calculate_product(&node_feats, &node_attrs, &mut engine, num_k, &sc, product)?;
-            */
+        let node_feats = calculate_product(
+            &node_feats,
+            &e_node_feats,
+            &node_attrs,
+            &e_node_attrs,
+            &mut engine,
+            num_k,
+            &sc,
+            product,
+            &runtime,
+        )?;
 
         // node_feats.print()?; // [128, num_i]
 
+        /*
         node_feats_ = node_feats.duplicate()?; // TODO it's just a workaround
 
         node_feats_list.push(node_feats);
+        */
     }
 
     // ==== 2026-12-16 ====
@@ -995,13 +1003,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn calculate_product(
     node_feats: &Tensor,
+    e_node_feats: &EagerTensor,
     node_attrs: &Tensor,
+    e_node_attrs: &EagerTensor,
     engine: &mut CpuEngine,
     num_k: usize,
-    sc: &Tensor,
+    e_sc: &EagerTensor,
     product: &Product,
+    runtime: &Arc<EagerRuntime>,
 ) -> Result<Tensor, Box<dyn Error>> {
     // ---- port self.symmetric_contractions ----
+
+    let sc = e_sc.tensor_read().as_tensor().unwrap();
 
     // - mace/modules/models.py (ScaleShiftMACE)
     // `self.symmetric_contractions` is an instance of `mace.modules.wrapper_ops.SymmetricContractionWrapper`.
@@ -1011,6 +1024,7 @@ fn calculate_product(
 
     // < I'm reading mace/modules/symmetric_contraction.py. >
     // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
+    //
 
     // Eq. (10) and Eq. (11) in the paper
     let node_feats = {
@@ -1023,6 +1037,7 @@ fn calculate_product(
 
         // ---- The ν = 3 term of Eq (11) in the paper ----
 
+        println!("---- D ----");
         let c_tensor = [
             product.symmetric_contractions_contractions_0_u_matrix_3, // [23, 16, 16, 16]
             product.symmetric_contractions_contractions_0_weights_max, // [num_k, 23, num_z]
@@ -1052,6 +1067,7 @@ fn calculate_product(
         )];
         */
 
+        println!("---- E ----");
         let c_tensor = [
             product.symmetric_contractions_contractions_0_u_matrix_2, // [4, 16, 16]
             product.symmetric_contractions_contractions_0_weights_0,  // [num_k, 4, num_z]
@@ -1076,6 +1092,7 @@ fn calculate_product(
         )];
         */
 
+        println!("---- F ----");
         let c_tensor = [
             product.symmetric_contractions_contractions_0_u_matrix_1, // [1, 16]
             product.symmetric_contractions_contractions_0_weights_1,  // [num_k, 1, num_z]
@@ -1094,6 +1111,152 @@ fn calculate_product(
 
         out
     };
+
+    // Eq. (10) and Eq. (11) in the paper
+    // Algorithm 1 in the paper
+    let e_node_feats = runtime.with_eager_session(engine, |s| {
+        // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
+        // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
+        // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
+        // The "pseudocode" actually works as a valid python somehow.
+
+        // let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
+
+        // ---- The ν = 3 term of Eq (11) in the paper ----
+
+        let u_matrix_3 = s.constant_from(
+            product
+                .symmetric_contractions_contractions_0_u_matrix_3
+                .duplicate()?,
+        )?;
+        let u_matrix_2 = s.constant_from(
+            product
+                .symmetric_contractions_contractions_0_u_matrix_2
+                .duplicate()?,
+        )?;
+        let u_matrix_1 = s.constant_from(
+            product
+                .symmetric_contractions_contractions_0_u_matrix_1
+                .duplicate()?,
+        )?;
+        let weights_max = s.constant_from(
+            product
+                .symmetric_contractions_contractions_0_weights_max
+                .duplicate()?,
+        )?;
+        let weights_0 = s.constant_from(
+            product
+                .symmetric_contractions_contractions_0_weights_0
+                .duplicate()?,
+        )?;
+        let weights_1 = s.constant_from(
+            product
+                .symmetric_contractions_contractions_0_weights_1
+                .duplicate()?,
+        )?;
+
+        println!("---- A ----");
+        let c_tensor = s.einsum(
+            &[
+                &u_matrix_3,  // [23, 16, 16, 16]
+                &weights_max, // [num_k, 23, num_z]
+                e_node_attrs, // [num_z, num_i]
+            ],
+            "ηαβγ,kηz,zi->αβγki",
+        )?;
+
+        let out = s.einsum(&[e_node_feats, &c_tensor], "αki,αβγki->βγki")?;
+        // Now I see the pattern among nu=3, 2, and 1
+
+        // ==== 2026-12-15 ====
+
+        // contract_weights; .code again
+
+        // TODO: 2 is at least for MACE-MP-0a-small.
+        // I've not checked the other models yet and the number may or may not vary.
+        // let loop_times = 2;
+
+        // ---- The ν = 2 term of Eq (11) in the paper ----
+
+        // let i = 0;
+
+        /*
+        let x__ = &model[&format!(
+            "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
+            correlation - i - 1
+        )];
+        */
+
+        println!("---- B ----");
+        let c_tensor = s.einsum(
+            &[
+                &u_matrix_2,  // [4, 16, 16]
+                &weights_0,   // [num_k, 4, num_z]
+                e_node_attrs, // [num_z, num_i]
+            ],
+            "ηαβ,kηz,zi->αβki",
+        )?;
+
+        let c_tensor = s.add(&c_tensor, &out)?;
+
+        // print(contract_features.code)
+        // It's just an einsum
+        let out = s.einsum(&[e_node_feats, &c_tensor], "αki,αβki->βki")?;
+
+        // ---- The ν = 1 term of the Eq (11) in the paper ----
+
+        // let i = 1;
+
+        /*
+        let x__ = &model[&format!(
+            "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
+            correlation - i - 1
+        )];
+        */
+
+        println!("---- C ----");
+        let c_tensor = s.einsum(
+            &[
+                &u_matrix_1,  // [1, 16]
+                &weights_1,   // [num_k, 1, num_z]
+                e_node_attrs, // [num_z, num_i]
+            ],
+            "ηα,kηz,zi->αki",
+        )?;
+
+        let c_tensor = s.add(&c_tensor, &out)?;
+
+        // print(contract_features.code)
+        // It's just an einsum again
+        s.einsum(&[e_node_feats, &c_tensor], "αki,αki->ki")
+
+        // 23, 4, 1? => probably numbers of clebsch-gordan coefficients. TODO
+        // 1 + 2*2 + 3*3 + 3*3 = 23
+        // probably they're η_ν
+    })?;
+
+    let node_feats_ = e_node_feats.tensor_read().as_tensor().unwrap();
+    println!("\x1b[90mSTART\x1b[39m");
+    for k in 0..num_k {
+        for i in 0..12 {
+            let a: f64 = *node_feats.get(&[k, i])?;
+            let b: f64 = *node_feats_.get(&[k, i])?;
+            /*
+            if (a - b).abs() <= 1e-9 {
+                print!("\x1b[32m+\x1b[39m");
+            } else {
+                print!("\x1b[31mX\x1b[39m");
+            }
+            */
+            // if (a - b).abs() >= 1e-9 {
+            if a != b {
+                println!("\x1b[31m{k}, {i}\x1b[39m");
+            }
+        }
+        // println!();
+    }
+    println!("\x1b[90mEND\x1b[39m");
+    exit(1);
 
     // ---- port self.linear ----
 
@@ -1204,13 +1367,10 @@ fn calculate_sc(
 
 #[allow(clippy::too_many_arguments)] // TODO
 fn calculate_interaction(
-    node_feats: &Tensor,
     e_node_feats: &EagerTensor,
     engine: &mut CpuEngine,
-    edge_feats: &Tensor,
     e_edge_feats: &EagerTensor,
     num_e: usize,
-    edge_attrs: &Tensor,
     e_edge_attrs: &EagerTensor,
     num_i: usize,
     interaction: &Interaction,
@@ -1218,7 +1378,7 @@ fn calculate_interaction(
     edge_index_origin: &Tensor,
     edge_index_target: &Tensor,
     runtime: &Arc<EagerRuntime>,
-) -> Result<Tensor, Box<dyn Error>> {
+) -> Result<EagerTensor, Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
     // which is defined in mace/modules/blocks.py.
@@ -1524,196 +1684,6 @@ fn calculate_interaction(
 
     // Perhaps this is the "message-passing"
 
-    let message = {
-        /*
-        let index = index.broadcast_in_dim(&[2048, num_e], &[1], engine)?; // [2048, num_e]
-        println!("index");
-        index.print()?;
-        */
-
-        let src = mji;
-
-        /*
-        let x = Tensor::zeros(DType::F64, vec![num_i, 2048])?;
-        let x = x
-        */
-        /*
-        // `scatter_sum` operation
-        // consider Using `scatter` of tenferro TODO!
-        let mut colmaj = Vec::new();
-        for idx_config_atoms in 0..num_i {
-            for idx_j in 0..(16 * num_k) {
-                let mut value = 0.0;
-                for (idx_edges, idx_config_atoms_) in
-                    edge_index_target.as_slice::<i32>()?.iter().enumerate()
-                {
-                    if (*idx_config_atoms_ as usize) == idx_config_atoms {
-                        value += src.get(&[idx_j, idx_edges])?;
-                    }
-                }
-                colmaj.push(value);
-            }
-        }
-        let message = Tensor::from_vec_col_major(vec![16 * num_k, num_i], colmaj)?;
-        // success!
-        // my triple for loops is not elegant though TODO
-        // And it might cause issues for autodiff, which I may use for force calculation later.
-
-        println!("edge_index_target");
-        edge_index_target.print()?;
-
-        println!("src");
-        src.print()?;
-
-        println!("message");
-        message.print()?;
-        */
-
-        // scatter
-        // docs.rs tenferro-runtime: What is the "`scatter` tests`?
-
-        // edge_index_target [num_e] -> i
-        // src [num_k * 16, num_e]
-        // message [num_k * 16 (:= num_j), num_i]
-        //
-        // message[j, i] = ∑_e src[j, e] δ(edge_index_target[e], i)
-
-        let message = Tensor::zeros(DType::F64, vec![num_k * 16, num_i])?.scatter(
-            edge_index_target,
-            &src,
-            ScatterConfig {
-                update_window_dims: vec![0],
-                inserted_window_dims: vec![1],
-                scatter_dims_to_operand_dims: vec![1],
-                index_vector_dim: 1,
-            },
-            engine,
-        )?;
-        // Get the desired result by chance after some try-and-error!
-        // TODO: understand the `CoreOps::scatter` API
-
-        // In the reference implementation (mace-torch),
-        // there is a step `truncate_ghosts`.
-        // Just for now i don't implement it.
-        // (I don't see any effect of `truncate_ghosts` in my
-        // specific test case (CH3OCOOCH3 and mace-mp-0a-small model))
-
-        // ---- Port `self.linear(message) / self.avg_num_neighbors` ----
-        // Compiled graph on e3 again
-        // a0 to a3: ϕ in the "Deep Dive" notebook
-
-        let a0 = message.slice(
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![num_k, num_i],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a0 = a0.reshape(&[1, num_k, num_i], engine)?;
-
-        let a1 = message.slice(
-            SliceConfig {
-                starts: vec![num_k, 0],
-                limits: vec![num_k * 4, num_i],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a1 = a1.reshape(&[3, num_k, num_i], engine)?;
-
-        let a2 = message.slice(
-            SliceConfig {
-                starts: vec![num_k * 4, 0],
-                limits: vec![num_k * 9, num_i],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a2 = a2.reshape(&[5, num_k, num_i], engine)?;
-
-        let a3 = message.slice(
-            SliceConfig {
-                starts: vec![num_k * 9, 0],
-                limits: vec![num_k * 16, num_i],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a3 = a3.reshape(&[7, num_k, num_i], engine)?;
-
-        // ~+~+~+~
-
-        // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook
-
-        let b0 = interaction.linear_weight.slice(
-            SliceConfig {
-                starts: vec![0],
-                limits: vec![num_k * num_k],
-                strides: vec![1],
-            },
-            engine,
-        )?;
-        let b0 = b0.reshape(&[num_k, num_k], engine)?;
-
-        let b1 = interaction.linear_weight.slice(
-            SliceConfig {
-                starts: vec![num_k * num_k],
-                limits: vec![num_k * num_k * 2],
-                strides: vec![1],
-            },
-            engine,
-        )?;
-        let b1 = b1.reshape(&[num_k, num_k], engine)?;
-
-        let b2 = interaction.linear_weight.slice(
-            SliceConfig {
-                starts: vec![num_k * num_k * 2],
-                limits: vec![num_k * num_k * 3],
-                strides: vec![1],
-            },
-            engine,
-        )?;
-        let b2 = b2.reshape(&[num_k, num_k], engine)?;
-
-        let b3 = interaction.linear_weight.slice(
-            SliceConfig {
-                starts: vec![num_k * num_k * 3],
-                limits: vec![num_k * num_k * 4],
-                strides: vec![1],
-            },
-            engine,
-        )?;
-        let b3 = b3.reshape(&[num_k, num_k], engine)?;
-
-        // =-=-=-=-=-=-=
-
-        let a0 = a0.scale_real(MAGIC_8838, engine)?; // [1, num_k, num_i]
-        let a1 = a1.scale_real(MAGIC_8838, engine)?; // [3, num_k, num_i]
-        let a2 = a2.scale_real(MAGIC_8838, engine)?; // [5, num_k, num_i]
-        let a3 = a3.scale_real(MAGIC_8838, engine)?; // [7, num_k, num_i]
-
-        // =-=-=-=-=-=-=
-
-        // a is "lαc" [num_l, 128, num_i] (in COLMAJ) (num_l is 1, 3, 5, 7 for a0, ..., a3)
-        // b is "αβ" [128, 128]
-        // ```pseudo-pytorch-python
-        // x = tensordot(a0, b0, ([1], [0]), None, ) # As if "cαl,αβ->clβ" (in rowmaj)
-        // x = torch.permute(x, [0, 2, 1]) # As if "clβ->cβl" (in rowmaj)
-        // ```
-
-        // But I'm computing in colmaj!
-        let x0 = [&b0, &a0].einsum("Kk,mki->mKi", engine)?; // [1, num_k, num_i]
-        let x1 = [&b1, &a1].einsum("Kk,mki->mKi", engine)?; // [3, num_k, num_i]
-        let x2 = [&b2, &a2].einsum("Kk,mki->mKi", engine)?; // [5, num_k, num_i]
-        let x3 = [&b3, &a3].einsum("Kk,mki->mKi", engine)?; // [7, num_k, num_i]
-
-        // TODO: By the way, where is η?
-
-        let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?;
-        y.div(interaction.avg_num_neighbors, engine)? // [2048, num_i]
-    };
-
     let e_message = runtime.with_eager_session(engine, |s| {
         /*
         let index = index.broadcast_in_dim(&[2048, num_e], &[1], engine)?; // [2048, num_e]
@@ -1913,38 +1883,13 @@ fn calculate_interaction(
         s.div(&y, &avg_num_neighbors) // [16, num_k, num_i]
     })?;
 
-    let message_ = e_message.tensor_read().as_tensor().unwrap();
-    println!("\x1b[90mSTART\x1b[39m");
-    for c in 0..16 {
-        for k in 0..num_k {
-            for i in 0..num_i {
-                let a: f64 = *message.get(&[c, k, i])?;
-                let b: f64 = *message_.get(&[c, k, i])?;
-                /*
-                if (a - b).abs() <= 1e-9 {
-                    print!("\x1b[32m+\x1b[39m");
-                } else {
-                    print!("\x1b[31mX\x1b[39m");
-                }
-                */
-                // if (a - b).abs() >= 1e-9 {
-                if a != b {
-                    println!("\x1b[31m{c}, {k}, {i}\x1b[39m");
-                }
-            }
-        }
-        // println!();
-    }
-    println!("\x1b[90mEND\x1b[39m");
-    exit(1);
-
     /*
     // Why not reshape!
     let result = message.reshape(&[16, 128, num_i], engine)?;
     // Because it's wrong TODO
     */
 
-    Ok(message)
+    Ok(e_message)
 }
 
 // Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
