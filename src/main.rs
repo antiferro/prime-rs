@@ -400,7 +400,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // vectors.print()?;
     // e_vectors.into_value()?.print()?; // ok
 
-    let vectors = e_vectors.into_value()?;
+    let vectors = e_vectors.tensor_read().as_tensor().unwrap();
 
     // runtime.with_eager_session(&mut engine, |s| s.backward(&e_vectors))?;
     // NonScalarGrad
@@ -408,9 +408,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     // let grad = e_positions.grad()?.unwrap(); // None returned
     // println!("{grad:?}");
 
-    let lengths = vectors
-        .reduce_sum_squares(Some(&[0]), &mut engine)?
-        .sqrt(&mut engine)?; // [num_e]
+    let e_lengths = runtime.with_eager_session(&mut engine, |s| {
+        let a = s.reduce_sum_squares(&e_vectors, Some(&[0]))?;
+        s.sqrt(&a)
+        // I could not chain the operations anymore because `&self` is not `Tensor` but `s`
+    })?; // [num_e]
+    let lengths = e_lengths.tensor_read().as_tensor().unwrap();
+    // into_value causes `NotUnique` error
 
     // [num_e, 2]
     // edge_index.print()?;
