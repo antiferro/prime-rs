@@ -1106,6 +1106,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         let _energy = &inter_e;
         let _positions = &positions;
 
+        runtime.with_eager_session(&mut engine, |s| s.backward(&inter_e))?;
+
+        let grad = e_positions.grad(); // result
+        println!("{grad:?}");
+
+        let grad = grad.unwrap(); // option
+        println!("{grad:?}");
+
+        let grad = grad.unwrap(); // `GradientValue`
+        println!("{grad:?}");
+
+        grad.tensor_read().unwrap().as_tensor().unwrap().print()?;
+        // Finally! I obtain force vectors!
+
         // This is the first time I use tenferro AD.
         //
         // https://docs.pytorch.org/docs/main/generated/torch.autograd.grad.html
