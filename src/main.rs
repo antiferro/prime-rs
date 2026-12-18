@@ -362,43 +362,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let e_edge_index_target = runtime.constant_from(edge_index_target.duplicate()?)?;
 
     // What I've called "edge_index_origin" and "target" are called "sender" and "receiver" in mace-torch source code respectively.
-    //
-    let vectors = {
-        // position_origin [num_e]
-        // edge_index_origin_ [num_e] -> i
-        // position [num_i]
-        //
-        // position_origin[e] = position[edge_index_origin_[e]]
-        // gather again
-        let position_origin = positions.gather(
-            &edge_index_origin,
-            GatherConfig {
-                offset_dims: vec![0],
-                collapsed_slice_dims: vec![1],
-                start_index_map: vec![1],
-                index_vector_dim: 1,
-                slice_sizes: vec![3, 1],
-            },
-            &mut engine,
-        )?;
-        position_origin.print()?;
-
-        let position_target = positions.gather(
-            &edge_index_target,
-            GatherConfig {
-                offset_dims: vec![0],
-                collapsed_slice_dims: vec![1],
-                start_index_map: vec![1],
-                index_vector_dim: 1,
-                slice_sizes: vec![3, 1],
-            },
-            &mut engine,
-        )?;
-        position_target.print()?;
-
-        position_target.sub(&position_origin, &mut engine)?
-    }; // [3, num_e]
-
     let e_vectors = runtime.with_eager_session(&mut engine, |s| {
         // position_origin [num_e]
         // edge_index_origin_ [num_e] -> i
@@ -437,11 +400,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     // vectors.print()?;
     // e_vectors.into_value()?.print()?; // ok
 
+    let vectors = e_vectors.into_value()?;
+
     // runtime.with_eager_session(&mut engine, |s| s.backward(&e_vectors))?;
     // NonScalarGrad
 
-    let grad = e_positions.grad()?.unwrap(); // None returned
-    println!("{grad:?}");
+    // let grad = e_positions.grad()?.unwrap(); // None returned
+    // println!("{grad:?}");
 
     let lengths = vectors
         .reduce_sum_squares(Some(&[0]), &mut engine)?
