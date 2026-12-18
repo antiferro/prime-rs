@@ -400,8 +400,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     // vectors.print()?;
     // e_vectors.into_value()?.print()?; // ok
 
-    let vectors = e_vectors.tensor_read().as_tensor().unwrap();
-
     // runtime.with_eager_session(&mut engine, |s| s.backward(&e_vectors))?;
     // NonScalarGrad
 
@@ -446,142 +444,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     //
     // I have to write spherical harmonics formula in Rust
     // with retaining the grad graph.
-    let edge_attrs = {
-        let x = vectors.slice(
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![1, num_e],
-                strides: vec![1, 1],
-            },
-            &mut engine,
-        )?;
-        let y = vectors.slice(
-            SliceConfig {
-                starts: vec![1, 0],
-                limits: vec![2, num_e],
-                strides: vec![1, 1],
-            },
-            &mut engine,
-        )?;
-        let z = vectors.slice(
-            SliceConfig {
-                starts: vec![2, 0],
-                limits: vec![3, num_e],
-                strides: vec![1, 1],
-            },
-            &mut engine,
-        )?;
-
-        let ux = x.div(&lengths, &mut engine)?;
-        let uy = y.div(&lengths, &mut engine)?;
-        let uz = z.div(&lengths, &mut engine)?;
-
-        // Revive the code from commit 3cec635.
-        // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
-        // for the formulae of Ylm.
-
-        // let y00 = 1.0f64;
-        let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
-
-        // let y10 = (3.0f64).sqrt() * ex;
-        let y10 = ux.scale_real((3.0f64).sqrt(), &mut engine)?;
-        // let y11 = (3.0f64).sqrt() * ey;
-        let y11 = uy.scale_real((3.0f64).sqrt(), &mut engine)?;
-        // let y12 = (3.0f64).sqrt() * ez;
-        let y12 = uz.scale_real((3.0f64).sqrt(), &mut engine)?;
-
-        // let y20 = (15.0f64).sqrt() * ez * ex;
-        let y20 = uz
-            .mul(&ux, &mut engine)?
-            .scale_real((15.0f64).sqrt(), &mut engine)?;
-        // let y21 = (15.0f64).sqrt() * ex * ey;
-        let y21 = ux
-            .mul(&uy, &mut engine)?
-            .scale_real((15.0f64).sqrt(), &mut engine)?;
-        // let y22 = (5.0f64).sqrt() * (ey * ey - ez * ez / 2.0 - ex * ex / 2.0);
-        let y22 = uy
-            .mul(&uy, &mut engine)?
-            .sub(
-                &uz.mul(&uz, &mut engine)?.scale_real(0.5, &mut engine)?,
-                &mut engine,
-            )?
-            .sub(
-                &ux.mul(&ux, &mut engine)?.scale_real(0.5, &mut engine)?,
-                &mut engine,
-            )?
-            .scale_real((5.0f64).sqrt(), &mut engine)?;
-        // let y23 = (15.0f64).sqrt() * ey * ez;
-        let y23 = uy
-            .mul(&uz, &mut engine)?
-            .scale_real((15.0f64).sqrt(), &mut engine)?;
-        // let y24 = (15.0f64).sqrt() * (ez * ez / 2.0 - ex * ex / 2.0);
-        let y24 = uz
-            .mul(&uz, &mut engine)?
-            .scale_real(0.5, &mut engine)?
-            .sub(
-                &ux.mul(&ux, &mut engine)?.scale_real(0.5, &mut engine)?,
-                &mut engine,
-            )?
-            .scale_real((15.0f64).sqrt(), &mut engine)?;
-
-        // let y30 = (42.0f64).sqrt() / 6.0 * (y20 * ez + y24 * ex);
-        let y30 = y20
-            .mul(&uz, &mut engine)?
-            .add(&y24.mul(&ux, &mut engine)?, &mut engine)?
-            .scale_real((42.0f64).sqrt() / 6.0, &mut engine)?;
-        // let y31 = (7.0f64).sqrt() * y20 * ey;
-        let y31 = y20
-            .mul(&uy, &mut engine)?
-            .scale_real((7.0f64).sqrt(), &mut engine)?;
-        // let y32 = (168.0f64).sqrt() / 8.0 * (4.0 * ey * ey - ex * ex - ez * ez) * ex;
-        let y32 = uy
-            .mul(&uy, &mut engine)?
-            .scale_real(4.0, &mut engine)?
-            .sub(&ux.mul(&ux, &mut engine)?, &mut engine)?
-            .sub(&uz.mul(&uz, &mut engine)?, &mut engine)?
-            .mul(&ux, &mut engine)?
-            .scale_real((168.0f64).sqrt() / 8.0, &mut engine)?;
-        // let y33 = (7.0f64).sqrt() / 2.0 * ey * (2.0 * ey * ey - 3.0 * ex * ex - 3.0 * ez * ez);
-        let y33 = uy
-            .mul(&uy, &mut engine)?
-            .scale_real(2.0, &mut engine)?
-            .sub(
-                &ux.mul(&ux, &mut engine)?.scale_real(3.0, &mut engine)?,
-                &mut engine,
-            )?
-            .sub(
-                &uz.mul(&uz, &mut engine)?.scale_real(3.0, &mut engine)?,
-                &mut engine,
-            )?
-            .mul(&uy, &mut engine)?
-            .scale_real((7.0f64).sqrt() / 2.0, &mut engine)?; // So long!
-        // let y34 = (168.0f64).sqrt() / 8.0 * ez * (4.0 * ey * ey - ex * ex - ez * ez);
-        let y34 = uy
-            .mul(&uy, &mut engine)?
-            .scale_real(4.0, &mut engine)?
-            .sub(&ux.mul(&ux, &mut engine)?, &mut engine)?
-            .sub(&uz.mul(&uz, &mut engine)?, &mut engine)?
-            .mul(&uz, &mut engine)?
-            .scale_real((168.0f64).sqrt() / 8.0, &mut engine)?;
-        // let y35 = (7.0f64).sqrt() * y24 * ey;
-        let y35 = y24
-            .mul(&uy, &mut engine)?
-            .scale_real((7.0f64).sqrt(), &mut engine)?;
-        // let y36 = (42.0f64).sqrt() / 6.0 * (y24 * ez - y20 * ex);
-        let y36 = y24
-            .mul(&uz, &mut engine)?
-            .sub(&y20.mul(&ux, &mut engine)?, &mut engine)?
-            .scale_real((42.0f64).sqrt() / 6.0, &mut engine)?;
-        // Finished!
-        Tensor::concatenate(
-            &[
-                &y00, &y10, &y11, &y12, &y20, &y21, &y22, &y23, &y24, &y30, &y31, &y32, &y33, &y34,
-                &y35, &y36,
-            ],
-            0,
-            &mut engine,
-        )?
-    }; // [16, num_e]
 
     let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
     let e_y00 = runtime.constant_from(y00.duplicate()?)?;
@@ -727,47 +589,42 @@ fn main() -> Result<(), Box<dyn Error>> {
             0,
         )
     })?; // [16, num_e]
-    let e_edge_attrs_ = e_edge_attrs.tensor_read().as_tensor().unwrap();
-
-    for y in 0..16 {
-        for e in 0..num_e {
-            let a: f64 = *edge_attrs.get(&[y, e])?;
-            let b: f64 = *e_edge_attrs_.get(&[y, e])?;
-            if (a - b).abs() <= 1e-9 {
-                print!("\x1b[32m+\x1b[39m");
-            } else {
-                print!("\x1b[31mX\x1b[39m");
-            }
-        }
-        println!();
-    }
+    let edge_attrs = e_edge_attrs.tensor_read().as_tensor().unwrap();
 
     // ---- port edge_feats ----
     // Probably ref. [29] in the paper; I haven't read it yet though.
 
     let num_n = 10; // N_basis in the paper
 
-    let edge_feats = {
+    let arange_y = Tensor::from_vec_col_major(
+        vec![num_n, 1],
+        (1..(num_n as i32 + 1)).map(f64::from).collect(),
+    )?
+    .scale_real(std::f64::consts::PI / model.r_max, &mut engine)?; // [num_n, 1]
+    let e_arange_y = runtime.constant_from(arange_y.duplicate()?)?;
+
+    let e_one = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![1.0])?)?; // []
+    let e_p0 = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p])?)?; // []
+    let e_p1 = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p + 1.0])?)?; // []
+    let e_p2 = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p + 2.0])?)?; // []
+
+    let e_edge_feats = runtime.with_eager_session(&mut engine, |s| {
         let radial = {
-            let a = Tensor::from_vec_col_major(
-                vec![num_n, 1],
-                (1..(num_n as i32 + 1)).map(f64::from).collect(),
-            )?
-            .scale_real(std::f64::consts::PI / model.r_max, &mut engine)?; // [num_n, 1]
+            let a = s.mul(&e_arange_y, &e_lengths)?; // [num_n, num_e]
 
-            let a = a.mul(&lengths, &mut engine)?; // [num_n, num_e]
+            let a = s.sin(&a)?;
+            let a = s.div(&a, &e_lengths)?;
 
-            a.sin(&mut engine)?
-                .div(&lengths, &mut engine)?
-                .scale_real((2.0 / model.r_max).sqrt(), &mut engine)?
+            s.scale_real(&a, (2.0 / model.r_max).sqrt())?
         }; // [num_n, num_e]
 
         let fcut = {
             // TODO: In mace-torch, there is `x < r_max`.
 
-            let a = lengths.scale_real(1.0 / model.r_max, &mut engine)?; // r / r_max
+            let a = s.scale_real(&e_lengths, 1.0 / model.r_max)?; // r / r_max
 
-            Tensor::from_vec_col_major(vec![], vec![1.0])?
+            /*
+            e_one
                 .sub(
                     &a.pow(
                         &Tensor::from_vec_col_major(vec![], vec![model.p])?,
@@ -792,10 +649,40 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .scale_real(model.p * (model.p + 1.0) / 2.0, &mut engine)?,
                     &mut engine,
                 )?
+            */
+
+            let b0 = s.pow(&a, &e_p0)?;
+            let b0 = s.scale_real(&b0, (model.p + 1.0) * (model.p + 2.0) / 2.0)?;
+
+            let b1 = s.pow(&a, &e_p1)?;
+            let b1 = s.scale_real(&b1, model.p * (model.p + 2.0))?;
+
+            let b2 = s.pow(&a, &e_p2)?;
+            let b2 = s.scale_real(&b2, model.p * (model.p + 1.0) / 2.0)?;
+
+            let c = s.sub(&e_one, &b0)?;
+            let c = s.add(&c, &b1)?;
+            s.sub(&c, &b2)?
         }; // [1, num_e]
 
-        radial.mul(&fcut, &mut engine)?
-    }; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
+        s.mul(&radial, &fcut)
+    })?; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
+    let edge_feats = e_edge_feats.tensor_read().as_tensor().unwrap();
+
+    /*
+    for n in 0..num_n {
+        for e in 0..num_e {
+            let a: f64 = *edge_feats.get(&[n, e])?;
+            let b: f64 = *edge_feats_.get(&[n, e])?;
+            if (a - b).abs() <= 1e-9 {
+                print!("\x1b[32m+\x1b[39m");
+            } else {
+                print!("\x1b[31mX\x1b[39m");
+            }
+        }
+        println!();
+    }
+    */
 
     println!("num_z: {}", model.num_z);
     println!("num_k: {}", num_k);
@@ -826,7 +713,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             &mut engine,
             &edge_feats,
             num_e,
-            &edge_attrs,
+            edge_attrs,
             num_i,
             interaction,
             num_k,
