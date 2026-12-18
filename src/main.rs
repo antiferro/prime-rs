@@ -686,9 +686,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (interaction, product) in zip(&model.interactions, &model.products) {
         // The second term of the RHS of Eq. (12) in the paper
         let sc = calculate_sc(
-            &node_feats_,
             &e_node_feats,
-            &node_attrs,
             &e_node_attrs,
             interaction,
             &model,
@@ -699,22 +697,29 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         let node_feats = calculate_interaction(
             &node_feats_,
+            &e_node_feats,
             &mut engine,
             edge_feats,
+            &e_edge_feats,
             num_e,
             edge_attrs,
+            &e_edge_attrs,
             num_i,
             interaction,
             num_k,
             &edge_index_origin,
             &edge_index_target,
+            &runtime,
         )?; // A in the paper
 
         // node_feats.print()?; // [16, 128, num_i]
         // sc.print()?; // [128, num_i]
+        //
+        /*
 
         let node_feats =
             calculate_product(&node_feats, &node_attrs, &mut engine, num_k, &sc, product)?;
+            */
 
         // node_feats.print()?; // [128, num_i]
 
@@ -1119,16 +1124,14 @@ fn calculate_product(
 
 #[allow(clippy::too_many_arguments)] // TODO
 fn calculate_sc(
-    node_feats: &Tensor,
     e_node_feats: &EagerTensor,
-    node_attrs: &Tensor,
     e_node_attrs: &EagerTensor,
     interaction: &Interaction,
     model: &Model,
     engine: &mut CpuEngine,
     num_k: usize,
     runtime: &Arc<EagerRuntime>,
-) -> Result<Tensor, Box<dyn Error>> {
+) -> Result<EagerTensor, Box<dyn Error>> {
     // 2026-12-13
 
     // `sc` is the result tensor of `self.skip_tp`.
@@ -1170,12 +1173,6 @@ fn calculate_sc(
         .reshape(&[num_k, model.num_z, num_k], engine)?;
     // ~ reshape_5
     //
-    let mul = node_attrs.scale_real(MAGIC_9369, engine)?; // [num_z, num_i]
-
-    // The second term of the RHS of Eq. (12) in the paper
-    // Maybe the paper omits the "z_i" index for "h", because it already has "i" index.
-    let z = [node_feats, &mul, &w_].einsum("ki,zi,Kzk->Ki", engine)?;
-
     let e_w_ = runtime.constant_from(w_.duplicate()?)?;
 
     let e_z = runtime.with_eager_session(engine, |s| {
@@ -1186,6 +1183,7 @@ fn calculate_sc(
         s.einsum(&[e_node_feats, &mul, &e_w_], "ki,zi,Kzk->Ki")
     })?; // [num_k, num_i]
 
+    /*
     let z_ = e_z.tensor_read().as_tensor().unwrap();
     for n in 0..num_k {
         for e in 0..12 {
@@ -1200,21 +1198,26 @@ fn calculate_sc(
         println!();
     }
     exit(1);
-    Ok(z)
+    */
+    Ok(e_z)
 }
 
 #[allow(clippy::too_many_arguments)] // TODO
 fn calculate_interaction(
     node_feats: &Tensor,
+    e_node_feats: &EagerTensor,
     engine: &mut CpuEngine,
     edge_feats: &Tensor,
+    e_edge_feats: &EagerTensor,
     num_e: usize,
     edge_attrs: &Tensor,
+    e_edge_attrs: &EagerTensor,
     num_i: usize,
     interaction: &Interaction,
     num_k: usize,
     edge_index_origin: &Tensor,
     edge_index_target: &Tensor,
+    runtime: &Arc<EagerRuntime>,
 ) -> Result<Tensor, Box<dyn Error>> {
     // In the reference implementation (pytorch mace),
     // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -1232,6 +1235,31 @@ fn calculate_interaction(
 
         [&weight, &a].einsum("Kk,ki->Ki", engine)? // [num_k, num_i]
     };
+
+    let e_node_feats = runtime.with_eager_session(engine, |s| {
+        let weight = interaction.linear_up_weight;
+        let weight = s.constant_from(weight.duplicate()?)?;
+        let weight = s.reshape(&weight, &[num_k, num_k])?;
+
+        let a = s.scale_real(&e_node_feats, MAGIC_8838)?; // [num_k, num_i]
+
+        s.einsum(&[&weight, &a], "Kk,ki->Ki") // [num_k, num_i]
+    })?;
+
+    let node_feats_ = e_node_feats.tensor_read().as_tensor().unwrap();
+    for n in 0..num_k {
+        for e in 0..num_i {
+            let a: f64 = *node_feats.get(&[n, e])?;
+            let b: f64 = *node_feats_.get(&[n, e])?;
+            if (a - b).abs() <= 1e-9 {
+                print!("\x1b[32m+\x1b[39m");
+            } else {
+                print!("\x1b[31mX\x1b[39m");
+            }
+        }
+        println!();
+    }
+    exit(1);
 
     // ==== 2026-12-03 ====
 
