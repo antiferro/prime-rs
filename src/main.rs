@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::iter::zip;
 use std::process::exit;
+use std::sync::Arc;
 
 use antiferro_pretty::Pretty;
-use tenferro_ad::EagerRuntime;
+use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
-use tenferro_einsum::EinsumOps;
+use tenferro_einsum::{EagerEinsumOps, EinsumOps};
 use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
@@ -139,7 +140,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         Tensor::from_vec_col_major(vec![model.num_z, num_i], colmaj)?
     }; // [num_z, num_i]; h^(0) in the paper
-
+    let e_node_attrs = runtime.constant_from(node_attrs.duplicate()?)?;
     // ==== 2026-11-27 ====
 
     // ---- Port `node_e0` ----
@@ -296,6 +297,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // The calculation was simple than I expected
         (a, num_k)
     };
+    let e_node_feats = runtime.constant_from(node_feats.duplicate()?)?;
 
     // ---- Port edge_attrs ----
 
@@ -411,7 +413,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         s.sqrt(&a)
         // I could not chain the operations anymore because `&self` is not `Tensor` but `s`
     })?; // [num_e]
-    let lengths = e_lengths.tensor_read().as_tensor().unwrap();
     // into_value causes `NotUnique` error
 
     // [num_e, 2]
@@ -669,21 +670,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
     let edge_feats = e_edge_feats.tensor_read().as_tensor().unwrap();
 
-    /*
-    for n in 0..num_n {
-        for e in 0..num_e {
-            let a: f64 = *edge_feats.get(&[n, e])?;
-            let b: f64 = *edge_feats_.get(&[n, e])?;
-            if (a - b).abs() <= 1e-9 {
-                print!("\x1b[32m+\x1b[39m");
-            } else {
-                print!("\x1b[31mX\x1b[39m");
-            }
-        }
-        println!();
-    }
-    */
-
     println!("num_z: {}", model.num_z);
     println!("num_k: {}", num_k);
     println!("num_n: {}", num_n);
@@ -701,17 +687,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         // The second term of the RHS of Eq. (12) in the paper
         let sc = calculate_sc(
             &node_feats_,
+            &e_node_feats,
             &node_attrs,
+            &e_node_attrs,
             interaction,
             &model,
             &mut engine,
             num_k,
+            &runtime,
         )?;
 
         let node_feats = calculate_interaction(
             &node_feats_,
             &mut engine,
-            &edge_feats,
+            edge_feats,
             num_e,
             edge_attrs,
             num_i,
@@ -1128,13 +1117,17 @@ fn calculate_product(
     Ok(result)
 }
 
+#[allow(clippy::too_many_arguments)] // TODO
 fn calculate_sc(
     node_feats: &Tensor,
+    e_node_feats: &EagerTensor,
     node_attrs: &Tensor,
+    e_node_attrs: &EagerTensor,
     interaction: &Interaction,
     model: &Model,
     engine: &mut CpuEngine,
     num_k: usize,
+    runtime: &Arc<EagerRuntime>,
 ) -> Result<Tensor, Box<dyn Error>> {
     // 2026-12-13
 
@@ -1176,12 +1169,37 @@ fn calculate_sc(
         .skip_tp_weight
         .reshape(&[num_k, model.num_z, num_k], engine)?;
     // ~ reshape_5
-
+    //
     let mul = node_attrs.scale_real(MAGIC_9369, engine)?; // [num_z, num_i]
 
     // The second term of the RHS of Eq. (12) in the paper
     // Maybe the paper omits the "z_i" index for "h", because it already has "i" index.
     let z = [node_feats, &mul, &w_].einsum("ki,zi,Kzk->Ki", engine)?;
+
+    let e_w_ = runtime.constant_from(w_.duplicate()?)?;
+
+    let e_z = runtime.with_eager_session(engine, |s| {
+        let mul = s.scale_real(e_node_attrs, MAGIC_9369)?; // [num_z, num_i]
+
+        // The second term of the RHS of Eq. (12) in the paper
+        // Maybe the paper omits the "z_i" index for "h", because it already has "i" index.
+        s.einsum(&[e_node_feats, &mul, &e_w_], "ki,zi,Kzk->Ki")
+    })?; // [num_k, num_i]
+
+    let z_ = e_z.tensor_read().as_tensor().unwrap();
+    for n in 0..num_k {
+        for e in 0..12 {
+            let a: f64 = *z.get(&[n, e])?;
+            let b: f64 = *z_.get(&[n, e])?;
+            if (a - b).abs() <= 1e-9 {
+                print!("\x1b[32m+\x1b[39m");
+            } else {
+                print!("\x1b[31mX\x1b[39m");
+            }
+        }
+        println!();
+    }
+    exit(1);
     Ok(z)
 }
 

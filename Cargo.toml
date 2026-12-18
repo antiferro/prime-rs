@@ -6,7 +6,7 @@ edition = "2024"
 antiferro-pretty = { git = "https://github.com/krswm/antiferro-pretty.git" }
 safetenferro = { git = "https://github.com/krswm/safetenferro.git" }
 tenferro-ad = "0.14"
-tenferro-einsum = "0.14"
+tenferro-einsum = { version = "0.14", features = ["autodiff"] }
 tenferro-cpu = "0.14"
 tenferro-runtime = "0.14"
 tenferro-tensor = "0.14"
