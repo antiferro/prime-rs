@@ -284,20 +284,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ==== 2026-11-29 ====
 
-    let (node_feats, num_k) = {
-        let num_k = model.node_embedding_linear_weight.shape()[0] / model.num_z;
+    let num_k = model.node_embedding_linear_weight.shape()[0] / model.num_z;
+
+    let node_feats = {
         let weight = model
             .node_embedding_linear_weight
             .reshape(&[num_k, model.num_z], &mut engine)?; // [num_k, num_z] // ??? in the paper
 
         let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_z, num_i]
 
-        let a = [&a, &weight].einsum("ki,nk->ni", &mut engine)?; // [num_k, num_i] // ??? in the paper
-
-        // The calculation was simple than I expected
-        (a, num_k)
+        [&a, &weight].einsum("ki,nk->ni", &mut engine)? // [num_k, num_i] // ??? in the paper
     };
-    let e_node_feats = runtime.constant_from(node_feats.duplicate()?)?;
+    let mut e_node_feats = runtime.constant_from(node_feats.duplicate()?)?;
 
     // ---- Port edge_attrs ----
 
@@ -681,11 +679,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut node_feats_list = Vec::new();
 
-    // let mut node_feats_ = node_feats;
+    // let mut e_node_feats_ = e_node_feats;
 
     for (interaction, product) in zip(&model.interactions, &model.products) {
         // The second term of the RHS of Eq. (12) in the paper
-        let sc = calculate_sc(
+        let e_sc = calculate_sc(
             &e_node_feats,
             &e_node_attrs,
             interaction,
@@ -695,7 +693,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             &runtime,
         )?;
 
-        let e_node_feats = calculate_interaction(
+        let e_node_feats_ = calculate_interaction(
             &e_node_feats,
             &mut engine,
             &e_edge_feats,
@@ -709,38 +707,60 @@ fn main() -> Result<(), Box<dyn Error>> {
             &runtime,
         )?; // A in the paper
 
-        let node_feats = e_node_feats.tensor_read().as_tensor().unwrap();
-
         // node_feats.print()?; // [16, 128, num_i]
         // sc.print()?; // [128, num_i]
         //
 
-        let node_feats = calculate_product(
-            &node_feats,
-            &e_node_feats,
-            &node_attrs,
+        e_node_feats = calculate_product(
+            &e_node_feats_,
             &e_node_attrs,
             &mut engine,
             num_k,
-            &sc,
+            &e_sc,
             product,
             &runtime,
         )?;
 
         // node_feats.print()?; // [128, num_i]
 
-        /*
-        node_feats_ = node_feats.duplicate()?; // TODO it's just a workaround
+        // e_node_feats_ = e_node_feats.duplicate()?; // TODO it's just a workaround // method not found in EagerTensor
 
-        node_feats_list.push(node_feats);
-        */
+        node_feats_list.push(e_node_feats.clone());
     }
+
+    /*
+    let result_ = e_result.tensor_read().as_tensor().unwrap();
+    println!("\x1b[90mSTART\x1b[39m");
+    for k in 0..num_k {
+        for i in 0..12 {
+            let a: f64 = *result.get(&[k, i])?;
+            let b: f64 = *result_.get(&[k, i])?;
+            /*
+            if (a - b).abs() <= 1e-9 {
+                print!("\x1b[32m+\x1b[39m");
+            } else {
+                print!("\x1b[31mX\x1b[39m");
+            }
+            */
+            // if (a - b).abs() >= 1e-9 {
+            if a != b {
+                println!("\x1b[31m{k}, {i}\x1b[39m");
+            }
+        }
+        // println!();
+    }
+    println!("\x1b[90mEND\x1b[39m");
+    exit(1);
+    */
+
+    // Almost there
 
     // ==== 2026-12-16 ====
 
     // ---- The readout layer ----
     // Eq. (13) in the paper
 
+    /*
     let node_es_list = {
         let mut node_es_list = {
             let mut node_es_list = Vec::new();
@@ -849,7 +869,119 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         node_es_list
     };
+    */
 
+    let mut node_es_list = {
+        let mut node_es_list = Vec::new();
+        let x = Tensor::zeros(DType::F64, vec![num_i])?;
+        let x = runtime.constant_from(x)?;
+        node_es_list.push(x);
+        node_es_list
+    };
+
+    let i = 0usize; // ~feat_idx
+
+    let c = &node_feats_list[i];
+
+    let b = runtime.with_eager_session(&mut engine, |s| {
+        // let node_heads = Tensor::zeros(DType::F64, vec![num_config_atoms])?;
+        // It turns out `node_heads` is unused in the reference implementation.
+        // Perhaps it's required for the argument of `forward` because of
+        // class inheritance or something.
+
+        // `self.readouts` is an instance of `torch.nn.ModuleList`.
+        // It contains instances of `mace.modules.blocks.LinearReadoutBlock` for i=0
+        // and `[...].NonLinearReadoutBlock` for i=1`.
+        // Their `forward` method have `mace.modules.wrapper_ops.Linear` modules (again).
+        // It's a wrapper for `o3.linear`.
+        // print(self._compiled_main.code)
+
+        let x = &c; // [128, num_i] ~features
+
+        let linear_weight = s.constant_from(model.readouts_0_linear_weight.duplicate()?)?;
+
+        // .code returns tensors with shape-1 dimensions.
+        // I don't implement it here because it doesn't change the computation
+        // Read [*] below
+        let tensordot = s.einsum(&[x, &linear_weight], "βα,β->α")?; // [num_i]
+
+        s.scale_real(&tensordot, MAGIC_8838) // [num_i]; E^(1) in the paper
+
+        /*
+        // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
+        let result = mul.reshape(&[1, num_config_atoms], &mut engine)?;
+        */
+        // The reference implementation has `[num_atoms_arange, node_heads]` in mace.modules.models.
+        // That means, the tensor is reshaped back to a column vector
+        // (in mace-torch, it's actually row vector because pytorch is rowmaj).
+        // So I don't have to reshape to column vector here actually.
+    })?;
+    node_es_list.push(b);
+
+    // ----
+
+    let i = 1usize; // ~feat_idx
+
+    let c = &node_feats_list[i];
+
+    let b = runtime.with_eager_session(&mut engine, |s| {
+        // NonLinearReadoutBlock
+        // linear_1 -> non_linearity -> linear_2
+        // linear_1 and linear_2 are (again) o3.Linear => print(self._compiled_main.code)
+
+        let a = {
+            let x = &c; // [128, num_i] ~features
+            let w = model.readouts_1_linear_1_weight;
+            let w = s.constant_from(w.duplicate()?)?;
+            let w = s.reshape(&w, &[16, 128])?; // ~reshape_3
+
+            let tensordot = s.einsum(&[x, &w], "βα,γβ->γα")?; // [16, num_i]
+
+            let result = s.scale_real(&tensordot, MAGIC_8838)?; // [16, num_i]
+
+            // ok
+
+            result
+        };
+
+        // `self.non_linearity` is a result of `mace.tools.compile.simplify_if_compile` function.
+        // `mace.tools.compile.simplify_if_compile` was just a decorator.
+        // It decorates `e3nn.nn.Activation`, which is defined in e3nn/nn/_activation.
+        let x = {
+            // let features = &a;
+
+            // `features.narrow(dim, index, mul)` does nothing, at least
+            // for the setup I'm testing (CH3OCOOCH3 & mace-mp-0a-small)
+
+            // `act` is `normalize2mom` at least for the setup I'm testing
+            // read comment after "==== 2026-12-04 ===="
+
+            let x = s.silu(&a)?;
+            let x = s.scale_real(&x, MAGIC_1679)?;
+            // ok
+
+            x
+        };
+
+        // I don't implement the `hasattr(self, "num_heads")` condition at this point
+        // print(self._compiled_main.code) again
+        {
+            let x = &x;
+
+            let linear_weight = s.constant_from(model.readouts_1_linear_2_weight.duplicate()?)?;
+
+            let tensordot = s.einsum(&[&x, &linear_weight], "βα,β->α")?;
+
+            let mul = s.scale_real(&tensordot, MAGIC_2500);
+
+            // ok
+
+            mul
+        } // [num_i]; E^(2) (= E^(T)) in the paper
+    })?;
+    node_es_list.push(b);
+
+    /*
     let node_feats_list = {
         let mut vec = Vec::new();
         for node_feats in &node_feats_list {
@@ -998,23 +1130,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         //                        +------------------------------+
     }
 
+    */
+
     Ok(())
 }
 
 fn calculate_product(
-    node_feats: &Tensor,
     e_node_feats: &EagerTensor,
-    node_attrs: &Tensor,
     e_node_attrs: &EagerTensor,
     engine: &mut CpuEngine,
     num_k: usize,
     e_sc: &EagerTensor,
     product: &Product,
     runtime: &Arc<EagerRuntime>,
-) -> Result<Tensor, Box<dyn Error>> {
+) -> Result<EagerTensor, Box<dyn Error>> {
     // ---- port self.symmetric_contractions ----
-
-    let sc = e_sc.tensor_read().as_tensor().unwrap();
 
     // - mace/modules/models.py (ScaleShiftMACE)
     // `self.symmetric_contractions` is an instance of `mace.modules.wrapper_ops.SymmetricContractionWrapper`.
@@ -1069,7 +1199,6 @@ fn calculate_product(
                 .duplicate()?,
         )?;
 
-        println!("---- A ----");
         let c_tensor = s.einsum(
             &[
                 &u_matrix_3,  // [23, 16, 16, 16]
@@ -1101,7 +1230,6 @@ fn calculate_product(
         )];
         */
 
-        println!("---- B ----");
         let c_tensor = s.einsum(
             &[
                 &u_matrix_2,  // [4, 16, 16]
@@ -1128,7 +1256,6 @@ fn calculate_product(
         )];
         */
 
-        println!("---- C ----");
         let c_tensor = s.einsum(
             &[
                 &u_matrix_1,  // [1, 16]
@@ -1149,8 +1276,6 @@ fn calculate_product(
         // probably they're η_ν
     })?;
 
-    let node_feats = e_node_feats.tensor_read().as_tensor().unwrap();
-
     // ---- port self.linear ----
 
     // In the reference implementation (official mace-torch):
@@ -1161,19 +1286,6 @@ fn calculate_product(
     // - `self.linear`: `mace.modules.wrapper_ops.Linear` which I've ported as `calculate_product_common`.
 
     // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
-
-    // The first term of the RHS of Eq. (12) in the paper
-    let result = {
-        // W_(k L, ~k) in the paper
-        let weight = product.linear_weight.reshape(&[num_k, num_k], engine)?;
-
-        let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k, num_i]
-
-        [&weight, &a].einsum("Kk,ki->Ki", engine)? // [num_k, num_i]
-    };
-
-    // Eq. (12) in the paper
-    let result = result.add(&sc, engine)?;
 
     // Eq. (12) in the paper
     let e_result = runtime.with_eager_session(engine, |s| {
@@ -1190,30 +1302,7 @@ fn calculate_product(
         s.add(&result, &e_sc)
     })?;
 
-    let result_ = e_result.tensor_read().as_tensor().unwrap();
-    println!("\x1b[90mSTART\x1b[39m");
-    for k in 0..num_k {
-        for i in 0..12 {
-            let a: f64 = *result.get(&[k, i])?;
-            let b: f64 = *result_.get(&[k, i])?;
-            /*
-            if (a - b).abs() <= 1e-9 {
-                print!("\x1b[32m+\x1b[39m");
-            } else {
-                print!("\x1b[31mX\x1b[39m");
-            }
-            */
-            // if (a - b).abs() >= 1e-9 {
-            if a != b {
-                println!("\x1b[31m{k}, {i}\x1b[39m");
-            }
-        }
-        // println!();
-    }
-    println!("\x1b[90mEND\x1b[39m");
-    exit(1);
-
-    Ok(result)
+    Ok(e_result)
 }
 
 #[allow(clippy::too_many_arguments)] // TODO
