@@ -981,7 +981,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
     node_es_list.push(b);
 
-    /*
     let node_feats_list = {
         let mut vec = Vec::new();
         for node_feats in &node_feats_list {
@@ -990,16 +989,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         vec
     }; // TODO my code is not good. there should be a better way. I should learn Rust more
 
-    let node_feats_out = Tensor::concatenate(&node_feats_list, 0, &mut engine)?;
-    println!("node_feats_out");
-    node_feats_out.print()?;
-    // ok
+    let e_node_feats_out =
+        runtime.with_eager_session(&mut engine, |s| s.concatenate(&node_feats_list, 0))?;
+    println!("e_node_feats_out");
+    e_node_feats_out
+        .tensor_read()
+        .as_tensor()
+        .unwrap()
+        .print()?;
 
     let node_es_list = {
         let mut vec = Vec::new();
         for node_es in &node_es_list {
             // node_es // [num_i]
-            let node_es = node_es.reshape(&[num_i, 1], &mut engine)?;
+            let node_es =
+                runtime.with_eager_session(&mut engine, |s| s.reshape(&node_es, &[num_i, 1]))?;
             vec.push(node_es);
         }
         vec
@@ -1012,14 +1016,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         vec
     }; // TODO
 
-    let node_inter_es = {
-        let x = Tensor::concatenate(&node_es_list, 1, &mut engine)?; // stack
+    let node_inter_es = runtime.with_eager_session(&mut engine, |s| {
+        let x = s.concatenate(&node_es_list, 1)?; // stack
 
-        let x = x.reduce_sum(Some(&[1isize]), &mut engine)?;
-        // ok
-        //
-        x
-    };
+        s.reduce_sum(&x, Some(&[1isize]))
+    })?;
+
+    /*
 
     // ---- port node_inter_es ----
 
