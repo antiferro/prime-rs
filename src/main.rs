@@ -650,57 +650,72 @@ fn main() -> Result<(), Box<dyn Error>> {
         let uyuy = s.mul(&uy, &uy)?;
         let uzuz = s.mul(&uz, &uz)?;
         let y22 = {
-            let a = s.sub(
-                &s.sub(&uyuy, &s.scale_real(&uzuz, 0.5)?)?,
-                &s.scale_real(&uxux, 0.5)?,
-            )?;
+            let d = s.scale_real(&uzuz, 0.5)?;
+            let b = s.sub(&uyuy, &d)?;
+            let c = s.scale_real(&uxux, 0.5)?;
+            let a = s.sub(&b, &c)?;
             s.scale_real(&a, (5.0f64).sqrt())?
         };
         // let y23 = (15.0f64).sqrt() * ey * ez;
-        let y23 = {
-            let a = s.mul(&uy, &uz)?;
-            s.scale_real(&a, (15.0f64).sqrt())?
-        };
+        let uyuz = s.mul(&uy, &uz)?;
+        let y23 = { s.scale_real(&uyuz, (15.0f64).sqrt())? };
         // let y24 = (15.0f64).sqrt() * (ez * ez / 2.0 - ex * ex / 2.0);
         let y24 = {
-            let a = s.sub(&s.scale_real(&uzuz, 0.5)?, &s.scale_real(&uxux, 0.5)?)?;
+            let b = s.scale_real(&uzuz, 0.5)?;
+            let c = s.scale_real(&uxux, 0.5)?;
+            let a = s.sub(&b, &c)?;
             s.scale_real(&a, (15.0f64).sqrt())?
         };
 
         // let y30 = (42.0f64).sqrt() / 6.0 * (y20 * ez + y24 * ex);
         let y30 = {
-            let a = s.add(&s.mul(&y20, &uz)?, &s.mul(&y24, &ux)?)?;
-            s.scale_real(&a, (42.0f64).sqrt())?
+            let b = s.mul(&y20, &uz)?;
+            let c = s.mul(&y24, &ux)?;
+            let a = s.add(&b, &c)?;
+            s.scale_real(&a, (42.0f64).sqrt() / 6.0)?
         };
         // let y31 = (7.0f64).sqrt() * y20 * ey;
-        let y31 = s.scale_real(&s.mul(&y20, &uy)?, (7.0f64).sqrt())?;
+        let y31 = {
+            let a = s.mul(&y20, &uy)?;
+            s.scale_real(&a, (7.0f64).sqrt())?
+        };
         // let y32 = (168.0f64).sqrt() / 8.0 * (4.0 * ey * ey - ex * ex - ez * ez) * ex;
         let y32 = {
-            let a = s.mul(
-                &s.sub(&s.sub(&s.scale_real(&uyuy, 4.0)?, &uxux)?, &uzuz)?,
-                &ux,
-            )?;
-            s.scale_real(&a, (168.0f64).sqrt())?
+            let b = s.scale_real(&uyuy, 4.0)?;
+            let c = s.sub(&b, &uxux)?;
+            let d = s.sub(&c, &uzuz)?;
+            let a = s.mul(&d, &ux)?;
+            s.scale_real(&a, (168.0f64).sqrt() / 8.0)?
         };
         // let y33 = (7.0f64).sqrt() / 2.0 * ey * (2.0 * ey * ey - 3.0 * ex * ex - 3.0 * ez * ez);
         let y33 = {
-            let a = s.sub(
-                &s.sub(&s.scale_real(&uyuy, 2.0)?, &s.scale_real(&uxux, 3.0)?)?,
-                &s.scale_real(&uzuz, 3.0)?,
-            )?;
-            s.scale_real(&a, (7.0f64).sqrt())?
+            let b = s.scale_real(&uyuy, 2.0)?;
+            let c = s.scale_real(&uxux, 3.0)?;
+            let d = s.scale_real(&uzuz, 3.0)?;
+            let e = s.sub(&b, &c)?;
+            let a = s.sub(&e, &d)?;
+            let f = s.mul(&a, &uy)?;
+            s.scale_real(&f, (7.0f64).sqrt() / 2.0)?
         };
         // let y34 = (168.0f64).sqrt() / 8.0 * ez * (4.0 * ey * ey - ex * ex - ez * ez);
         let y34 = {
-            let a = s.sub(&s.sub(&s.scale_real(&uyuy, 4.0)?, &uxux)?, &uzuz)?;
-            s.scale_real(&a, (168.0f64).sqrt())?
+            let b = s.scale_real(&uyuy, 4.0)?;
+            let c = s.sub(&b, &uxux)?;
+            let a = s.sub(&c, &uzuz)?;
+            let d = s.mul(&uz, &a)?;
+            s.scale_real(&d, (168.0f64).sqrt() / 8.0)?
         };
         // let y35 = (7.0f64).sqrt() * y24 * ey;
-        let y35 = s.scale_real(&s.mul(&y24, &uy)?, (7.0f64).sqrt())?;
+        let y35 = {
+            let a = s.mul(&y24, &uy)?;
+            s.scale_real(&a, (7.0f64).sqrt())?
+        };
         // let y36 = (42.0f64).sqrt() / 6.0 * (y24 * ez - y20 * ex);
         let y36 = {
-            let a = s.sub(&s.mul(&y24, &uz)?, &s.mul(&y20, &ux)?)?;
-            s.scale_real(&a, (42.0f64).sqrt())?
+            let b = s.mul(&y24, &uz)?;
+            let c = s.mul(&y20, &ux)?;
+            let a = s.sub(&b, &c)?;
+            s.scale_real(&a, (42.0f64).sqrt() / 6.0)?
         };
         // cannot borrow s as mutable more than once...
 
@@ -712,6 +727,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             0,
         )
     })?; // [16, num_e]
+    let e_edge_attrs_ = e_edge_attrs.tensor_read().as_tensor().unwrap();
+
+    for y in 0..16 {
+        for e in 0..num_e {
+            let a: f64 = *edge_attrs.get(&[y, e])?;
+            let b: f64 = *e_edge_attrs_.get(&[y, e])?;
+            if (a - b).abs() <= 1e-9 {
+                print!("\x1b[32m+\x1b[39m");
+            } else {
+                print!("\x1b[31mX\x1b[39m");
+            }
+        }
+        println!();
+    }
 
     // ---- port edge_feats ----
     // Probably ref. [29] in the paper; I haven't read it yet though.
