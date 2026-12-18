@@ -1226,16 +1226,6 @@ fn calculate_interaction(
     // o3.Linear again
     // update node_feats
 
-    let node_feats = {
-        let weight = interaction
-            .linear_up_weight
-            .reshape(&[num_k, num_k], engine)?;
-
-        let a = node_feats.scale_real(MAGIC_8838, engine)?; // [num_k, num_i]
-
-        [&weight, &a].einsum("Kk,ki->Ki", engine)? // [num_k, num_i]
-    };
-
     let e_node_feats = runtime.with_eager_session(engine, |s| {
         let weight = interaction.linear_up_weight;
         let weight = s.constant_from(weight.duplicate()?)?;
@@ -1246,20 +1236,7 @@ fn calculate_interaction(
         s.einsum(&[&weight, &a], "Kk,ki->Ki") // [num_k, num_i]
     })?;
 
-    let node_feats_ = e_node_feats.tensor_read().as_tensor().unwrap();
-    for n in 0..num_k {
-        for e in 0..num_i {
-            let a: f64 = *node_feats.get(&[n, e])?;
-            let b: f64 = *node_feats_.get(&[n, e])?;
-            if (a - b).abs() <= 1e-9 {
-                print!("\x1b[32m+\x1b[39m");
-            } else {
-                print!("\x1b[31mX\x1b[39m");
-            }
-        }
-        println!();
-    }
-    exit(1);
+    let node_feats = e_node_feats.tensor_read().as_tensor().unwrap();
 
     // ==== 2026-12-03 ====
 
@@ -1303,6 +1280,11 @@ fn calculate_interaction(
         .conv_tp_weights_layer3_weight
         .scale_real(1.0f64 / (num_3 as f64).sqrt(), engine)?;
 
+    let e_w0 = runtime.constant_from(w0.duplicate()?)?;
+    let e_w1 = runtime.constant_from(w1.duplicate()?)?;
+    let e_w2 = runtime.constant_from(w2.duplicate()?)?;
+    let e_w3 = runtime.constant_from(w3.duplicate()?)?;
+
     // ==== 2026-12-04 ====
 
     // edge_feats [num_n, num_e]
@@ -1314,6 +1296,41 @@ fn calculate_interaction(
     let x = x.silu(engine)?.scale_real(MAGIC_1679, engine)?;
     let tp_weights = [&w3, &x].einsum("βα,αe->βe", engine)?; // [num_k * 4, num_e]; R in the paper
     // correct up to here now.
+
+    let e_tp_weights = runtime.with_eager_session(engine, |s| {
+        let x = s.einsum(&[&e_w0, e_edge_feats], "βn,ne->βe")?;
+        let x = s.silu(&x)?;
+        let x = s.scale_real(&x, MAGIC_1679)?;
+        let x = s.einsum(&[&e_w1, &x], "βα,αe->βe")?;
+        let x = s.silu(&x)?;
+        let x = s.scale_real(&x, MAGIC_1679)?;
+        let x = s.einsum(&[&e_w2, &x], "βα,αe->βe")?;
+        let x = s.silu(&x)?;
+        let x = s.scale_real(&x, MAGIC_1679)?;
+        s.einsum(&[&e_w3, &x], "βα,αe->βe") // [num_k * 4, num_e]; R in the paper
+    })?;
+
+    let tp_weights_ = e_tp_weights.tensor_read().as_tensor().unwrap();
+    println!("\x1b[90mSTART\x1b[39m");
+    for n in 0..(num_k * 4) {
+        for e in 0..num_e {
+            let a: f64 = *tp_weights.get(&[n, e])?;
+            let b: f64 = *tp_weights_.get(&[n, e])?;
+            /*
+            if (a - b).abs() <= 1e-9 {
+                print!("\x1b[32m+\x1b[39m");
+            } else {
+                print!("\x1b[31mX\x1b[39m");
+            }
+            */
+            if (a - b).abs() >= 1e-9 {
+                println!("\x1b[31m{n}, {e}\x1b[39m");
+            }
+        }
+        // println!();
+    }
+    println!("\x1b[90mEND\x1b[39m");
+    exit(1);
 
     // ---- Port `mji` ----
 
