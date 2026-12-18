@@ -757,6 +757,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         // I don't have to update tenferro pretty
         // I have to "run" the forward in order to see the intermediate result?
         // Maybe that's what "traced" means.
+
+        // mace-torch has `prepare_graph` (mace/modules/utils.py)
+        // perhaps this is the starting point of grad (`inputs` of torch.autograd.grad)
+        // In `prepare_graph` there is `data["positions"].requires_grad_(True)`
+        //
+        //    <.xyz file>
+        //         |                         [FORWARD]
+        //         V              +------------------------------+
+        // <position tensor> ===> | a lot of tensor calculations | => <energy tensor>
+        //                        +------------------------------+           |
+        //                                                                   |
+        //                                  [BACKWARD]                       |
+        //  backprop'd            +------------------------------+           |
+        // <position tensor> <=== | grad of the operations       | <---------+
+        //                        +------------------------------+
     }
 
     Ok(())
