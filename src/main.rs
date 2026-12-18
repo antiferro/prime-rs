@@ -476,8 +476,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         let uy = y.div(&lengths, &mut engine)?;
         let uz = z.div(&lengths, &mut engine)?;
 
-        uz.print()?;
-
         // Revive the code from commit 3cec635.
         // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
         // for the formulae of Ylm.
@@ -584,6 +582,136 @@ fn main() -> Result<(), Box<dyn Error>> {
             &mut engine,
         )?
     }; // [16, num_e]
+
+    let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
+    let e_y00 = runtime.constant_from(y00.duplicate()?)?;
+
+    let e_edge_attrs = runtime.with_eager_session(&mut engine, |s| {
+        let x = s.slice(
+            &e_vectors,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![1, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let y = s.slice(
+            &e_vectors,
+            SliceConfig {
+                starts: vec![1, 0],
+                limits: vec![2, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let z = s.slice(
+            &e_vectors,
+            SliceConfig {
+                starts: vec![2, 0],
+                limits: vec![3, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+
+        let ux = s.div(&x, &e_lengths)?;
+        let uy = s.div(&y, &e_lengths)?;
+        let uz = s.div(&z, &e_lengths)?;
+
+        // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
+        // for the formulae of Ylm.
+
+        // let y00 = 1.0f64;
+
+        // let y10 = (3.0f64).sqrt() * ex;
+        let y10 = s.scale_real(&ux, (3.0f64).sqrt())?;
+        // let y11 = (3.0f64).sqrt() * ey;
+        let y11 = s.scale_real(&uy, (3.0f64).sqrt())?;
+        // let y12 = (3.0f64).sqrt() * ez;
+        let y12 = s.scale_real(&uz, (3.0f64).sqrt())?;
+
+        // let y20 = (15.0f64).sqrt() * ez * ex;
+        let y20 = s.mul(&uz, &ux)?;
+        let y20 = s.scale_real(&y20, (15.0f64).sqrt())?;
+        // let y21 = (15.0f64).sqrt() * ex * ey;
+        let y21 = s.mul(&ux, &uy)?;
+        let y21 = s.scale_real(&y21, (15.0f64).sqrt())?;
+        // let y22 = (5.0f64).sqrt() * (ey * ey - ez * ez / 2.0 - ex * ex / 2.0);
+        // let y22 = uy
+        //     .mul(&uy, &mut engine)?
+        //     .sub(
+        //         &uz.mul(&uz, &mut engine)?.scale_real(0.5, &mut engine)?,
+        //         &mut engine,
+        //     )?
+        //     .sub(
+        //         &ux.mul(&ux, &mut engine)?.scale_real(0.5, &mut engine)?,
+        //         &mut engine,
+        //     )?
+        //     .scale_real((5.0f64).sqrt(), &mut engine)?;
+        let uxux = s.mul(&ux, &ux)?;
+        let uyuy = s.mul(&uy, &uy)?;
+        let uzuz = s.mul(&uz, &uz)?;
+        let y22 = {
+            let a = s.sub(
+                &s.sub(&uyuy, &s.scale_real(&uzuz, 0.5)?)?,
+                &s.scale_real(&uxux, 0.5)?,
+            )?;
+            s.scale_real(&a, (5.0f64).sqrt())?
+        };
+        // let y23 = (15.0f64).sqrt() * ey * ez;
+        let y23 = {
+            let a = s.mul(&uy, &uz)?;
+            s.scale_real(&a, (15.0f64).sqrt())?
+        };
+        // let y24 = (15.0f64).sqrt() * (ez * ez / 2.0 - ex * ex / 2.0);
+        let y24 = {
+            let a = s.sub(&s.scale_real(&uzuz, 0.5)?, &s.scale_real(&uxux, 0.5)?)?;
+            s.scale_real(&a, (15.0f64).sqrt())?
+        };
+
+        // let y30 = (42.0f64).sqrt() / 6.0 * (y20 * ez + y24 * ex);
+        let y30 = {
+            let a = s.add(&s.mul(&y20, &uz)?, &s.mul(&y24, &ux)?)?;
+            s.scale_real(&a, (42.0f64).sqrt())?
+        };
+        // let y31 = (7.0f64).sqrt() * y20 * ey;
+        let y31 = s.scale_real(&s.mul(&y20, &uy)?, (7.0f64).sqrt())?;
+        // let y32 = (168.0f64).sqrt() / 8.0 * (4.0 * ey * ey - ex * ex - ez * ez) * ex;
+        let y32 = {
+            let a = s.mul(
+                &s.sub(&s.sub(&s.scale_real(&uyuy, 4.0)?, &uxux)?, &uzuz)?,
+                &ux,
+            )?;
+            s.scale_real(&a, (168.0f64).sqrt())?
+        };
+        // let y33 = (7.0f64).sqrt() / 2.0 * ey * (2.0 * ey * ey - 3.0 * ex * ex - 3.0 * ez * ez);
+        let y33 = {
+            let a = s.sub(
+                &s.sub(&s.scale_real(&uyuy, 2.0)?, &s.scale_real(&uxux, 3.0)?)?,
+                &s.scale_real(&uzuz, 3.0)?,
+            )?;
+            s.scale_real(&a, (7.0f64).sqrt())?
+        };
+        // let y34 = (168.0f64).sqrt() / 8.0 * ez * (4.0 * ey * ey - ex * ex - ez * ez);
+        let y34 = {
+            let a = s.sub(&s.sub(&s.scale_real(&uyuy, 4.0)?, &uxux)?, &uzuz)?;
+            s.scale_real(&a, (168.0f64).sqrt())?
+        };
+        // let y35 = (7.0f64).sqrt() * y24 * ey;
+        let y35 = s.scale_real(&s.mul(&y24, &uy)?, (7.0f64).sqrt())?;
+        // let y36 = (42.0f64).sqrt() / 6.0 * (y24 * ez - y20 * ex);
+        let y36 = {
+            let a = s.sub(&s.mul(&y24, &uz)?, &s.mul(&y20, &ux)?)?;
+            s.scale_real(&a, (42.0f64).sqrt())?
+        };
+        // cannot borrow s as mutable more than once...
+
+        s.concatenate(
+            &[
+                &e_y00, &y10, &y11, &y12, &y20, &y21, &y22, &y23, &y24, &y30, &y31, &y32, &y33,
+                &y34, &y35, &y36,
+            ],
+            0,
+        )
+    })?; // [16, num_e]
 
     // ---- port edge_feats ----
     // Probably ref. [29] in the paper; I haven't read it yet though.
