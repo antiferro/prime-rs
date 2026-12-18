@@ -364,7 +364,104 @@ fn main() -> Result<(), Box<dyn Error>> {
             Tensor::from_vec_col_major(vec![3, num_e], vectors_colmaj)?, // [3, num_e]; bold r in the paper
         )
     };
+    println!("edge_index_origin");
+    edge_index_origin.print()?;
+    println!("edge_index_target");
+    edge_index_target.print()?;
+    println!("lengths");
+    lengths.print()?;
+    println!("vectors");
+    vectors.print()?;
     // num_e: N_edges in the paper
+
+    // In reference implementation (mace-torch),
+    // `edge_index` doesn't carry `position`'s grad graph,
+    // while `lengths` and `vectors` do.
+    let (_num_e_, edge_index_origin_, edge_index_target_) = {
+        let mut edge_index_origin_colmaj = Vec::new();
+        let mut edge_index_target_colmaj = Vec::new();
+        let mut num_e = 0;
+
+        for (index1, atom1) in molecule.atoms.iter().enumerate() {
+            for (index2, atom2) in molecule.atoms.iter().enumerate() {
+                if index1 == index2 {
+                    continue;
+                };
+
+                let delta_x = atom2.x - atom1.x;
+                let delta_y = atom2.y - atom1.y;
+                let delta_z = atom2.z - atom1.z;
+
+                let length = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
+                // This `length` is not used to construct the `lengths` tensor which should carry grad graph.
+
+                if length > model.r_max {
+                    continue;
+                }
+
+                edge_index_origin_colmaj.push(index1 as i32);
+                edge_index_target_colmaj.push(index2 as i32);
+                num_e += 1;
+            }
+        }
+
+        (
+            num_e,
+            Tensor::from_vec_col_major(vec![num_e], edge_index_origin_colmaj)?,
+            Tensor::from_vec_col_major(vec![num_e], edge_index_target_colmaj)?,
+        )
+    };
+    println!("edge_index_origin_");
+    edge_index_origin_.print()?;
+    println!("edge_index_target_");
+    edge_index_target_.print()?;
+
+    // What I've called "edge_index_origin" and "target" are called "sender" and "receiver" in mace-torch source code respectively.
+    //
+    let vectors = {
+        // position_origin [num_e]
+        // edge_index_origin_ [num_e] -> i
+        // position [num_i]
+        //
+        // position_origin[e] = position[edge_index_origin_[e]]
+        // gather again
+        let position_origin = positions.gather(
+            &edge_index_origin_,
+            GatherConfig {
+                offset_dims: vec![0],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![3, 1],
+            },
+            &mut engine,
+        )?;
+        position_origin.print()?;
+
+        let position_target = positions.gather(
+            &edge_index_target_,
+            GatherConfig {
+                offset_dims: vec![0],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![3, 1],
+            },
+            &mut engine,
+        )?;
+        position_target.print()?;
+
+        position_target.sub(&position_origin, &mut engine)?
+    }; // [3, num_e]
+    vectors.print()?;
+    // ok
+
+    let lengths = vectors
+        .reduce_sum_squares(Some(&[0]), &mut engine)?
+        .sqrt(&mut engine)?; // [num_e]
+    lengths.print()?;
+
+    exit(1);
 
     // [num_e, 2]
     // edge_index.print()?;
