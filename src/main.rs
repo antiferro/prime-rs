@@ -1,10 +1,8 @@
 mod loader;
-mod real_spherical_harmonics;
 mod xyz;
 
 use std::collections::HashMap;
 use std::error::Error;
-use std::io::Write;
 use std::iter::zip;
 use std::process::exit;
 
@@ -16,7 +14,6 @@ use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor
 use tenferro_tensor::DType;
 
 use loader::{Interaction, Model, Product};
-use real_spherical_harmonics::real_spherical_harmonics;
 use xyz::read_xyz_file;
 
 // These magic numbers are obtained by putting `self._compiled_main.code` in e3nn's source code
@@ -104,7 +101,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Tensor::from_vec_col_major(vec![3, num_i], colmaj)?
     }; // [3, num_i]; r in the paper
-    let _e_positions = runtime.variable_from(positions.duplicate()?)?;
+    let e_positions = runtime.variable_from(positions.duplicate()?)?;
 
     let config_atomic_numbers = {
         // TODO: Froze the map.
@@ -361,6 +358,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
     };
     // num_e: N_edges in the paper
+    let e_edge_index_origin = runtime.constant_from(edge_index_origin.duplicate()?)?;
+    let e_edge_index_target = runtime.constant_from(edge_index_target.duplicate()?)?;
 
     // What I've called "edge_index_origin" and "target" are called "sender" and "receiver" in mace-torch source code respectively.
     //
@@ -400,6 +399,50 @@ fn main() -> Result<(), Box<dyn Error>> {
         position_target.sub(&position_origin, &mut engine)?
     }; // [3, num_e]
 
+    let e_vectors = runtime.with_eager_session(&mut engine, |s| {
+        // position_origin [num_e]
+        // edge_index_origin_ [num_e] -> i
+        // position [num_i]
+        //
+        // position_origin[e] = position[edge_index_origin_[e]]
+        // gather again
+        let e_position_origin = s.gather(
+            &e_positions,
+            &e_edge_index_origin,
+            GatherConfig {
+                offset_dims: vec![0],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![3, 1],
+            },
+        )?;
+
+        let e_position_target = s.gather(
+            &e_positions,
+            &e_edge_index_target,
+            GatherConfig {
+                offset_dims: vec![0],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![3, 1],
+            },
+        )?;
+
+        s.sub(&e_position_target, &e_position_origin)
+    })?;
+    // println!("{e_vectors:?}");
+    // println!("{:?}", e_vectors.into_value()?);
+    // vectors.print()?;
+    // e_vectors.into_value()?.print()?; // ok
+
+    // runtime.with_eager_session(&mut engine, |s| s.backward(&e_vectors))?;
+    // NonScalarGrad
+
+    let grad = e_positions.grad()?.unwrap(); // None returned
+    println!("{grad:?}");
+
     let lengths = vectors
         .reduce_sum_squares(Some(&[0]), &mut engine)?
         .sqrt(&mut engine)?; // [num_e]
@@ -418,38 +461,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     // however I don't know where the "3" is specified
     // and I couldn't find any scalar tensor with value "3"
     // inside the converted .safetensors file. TODO
-    let num_y = 16;
-
-    let edge_attrs = {
-        let mut colmaj_sci = Vec::new();
-        for node_index in 0..num_e {
-            let x = *vectors.get::<f64>(&[0, node_index])?;
-            let y = *vectors.get::<f64>(&[1, node_index])?;
-            let z = *vectors.get::<f64>(&[2, node_index])?;
-
-            let theta = z.hypot(x).atan2(y);
-            let phi = x.atan2(z);
-
-            colmaj_sci.push(real_spherical_harmonics(0, 0, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(1, -1, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(1, 0, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(1, 1, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(2, -2, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(2, -1, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(2, 0, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(2, 1, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(2, 2, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(3, -3, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(3, -2, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(3, -1, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(3, 0, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(3, 1, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(3, 2, theta, phi));
-            colmaj_sci.push(real_spherical_harmonics(3, 3, theta, phi));
-        }
-        Tensor::from_vec_col_major(vec![num_y, num_e], colmaj_sci)?
-    }; // [num_y, num_e]; Y in the paper
-    // edge_attrs.print()?;
 
     // In reference implementation (mace-torch),
     // edge_attrs carries grad graph.
@@ -466,7 +477,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     //
     // I have to write spherical harmonics formula in Rust
     // with retaining the grad graph.
-    let edge_attrs_ = {
+    let edge_attrs = {
         let x = vectors.slice(
             SliceConfig {
                 starts: vec![0, 0],
@@ -491,17 +502,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             },
             &mut engine,
         )?;
-        println!("---- A ----");
-
-        // let x = x.reshape(&[num_e], &mut engine)?;
-        // let y = y.reshape(&[num_e], &mut engine)?;
-        // let z = z.reshape(&[num_e], &mut engine)?;
-        // println!("---- B ----");
 
         let ux = x.div(&lengths, &mut engine)?;
         let uy = y.div(&lengths, &mut engine)?;
         let uz = z.div(&lengths, &mut engine)?;
-        println!("---- C ----");
 
         uz.print()?;
 
@@ -511,7 +515,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         // let y00 = 1.0f64;
         let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
-        println!("---- 0 ----");
 
         // let y10 = (3.0f64).sqrt() * ex;
         let y10 = ux.scale_real((3.0f64).sqrt(), &mut engine)?;
@@ -519,7 +522,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         let y11 = uy.scale_real((3.0f64).sqrt(), &mut engine)?;
         // let y12 = (3.0f64).sqrt() * ez;
         let y12 = uz.scale_real((3.0f64).sqrt(), &mut engine)?;
-        println!("---- 1 ----");
 
         // let y20 = (15.0f64).sqrt() * ez * ex;
         let y20 = uz
@@ -554,7 +556,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 &mut engine,
             )?
             .scale_real((15.0f64).sqrt(), &mut engine)?;
-        println!("---- 2 ----");
 
         // let y30 = (42.0f64).sqrt() / 6.0 * (y20 * ez + y24 * ex);
         let y30 = y20
@@ -605,8 +606,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             .sub(&y20.mul(&ux, &mut engine)?, &mut engine)?
             .scale_real((42.0f64).sqrt() / 6.0, &mut engine)?;
         // Finished!
-        println!("---- 3 ----");
-
         Tensor::concatenate(
             &[
                 &y00, &y10, &y11, &y12, &y20, &y21, &y22, &y23, &y24, &y30, &y31, &y32, &y33, &y34,
@@ -616,35 +615,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             &mut engine,
         )?
     }; // [16, num_e]
-    for j in 0..16 {
-        /*
-        for i in 0..num_e {
-            print!("{:>10.3} ", edge_attrs.get::<f64>(&[j, i])?);
-        }
-        for i in 0..num_e {
-            print!(
-                "\x1b[91m{:>10.3}\x1b[39m ",
-                edge_attrs_.get::<f64>(&[j, i])?
-            );
-        }
-        */
-
-        for i in 0..num_e {
-            let a: f64 = *edge_attrs.get(&[j, i])?;
-            let b: f64 = *edge_attrs_.get(&[j, i])?;
-
-            if (a - b).abs() < 1.0e-9 {
-                print!("\x1b[92m+\x1b[39m");
-            } else {
-                print!("\x1b[91mX\x1b[39m");
-            }
-            std::io::stdout().flush()?;
-        }
-
-        println!();
-    }
-
-    exit(1);
 
     // ---- port edge_feats ----
     // Probably ref. [29] in the paper; I haven't read it yet though.
