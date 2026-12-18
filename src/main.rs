@@ -321,63 +321,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The result forces and energy should not change.
 
     // TODO: some xyz files have pbc (periodic boundary condition)
-    // TODO: I need to change this to take numbers from the positions tensor
-    // instead of creating them from `Atoms`.
-    let (num_e, edge_index_origin, edge_index_target, lengths, vectors) = {
-        let mut edge_index_origin_colmaj = Vec::new();
-        let mut edge_index_target_colmaj = Vec::new();
-        let mut lengths_colmaj = Vec::new();
-        let mut vectors_colmaj = Vec::new();
-        let mut num_e = 0;
-
-        for (index1, atom1) in molecule.atoms.iter().enumerate() {
-            for (index2, atom2) in molecule.atoms.iter().enumerate() {
-                if index1 == index2 {
-                    continue;
-                };
-
-                let delta_x = atom2.x - atom1.x;
-                let delta_y = atom2.y - atom1.y;
-                let delta_z = atom2.z - atom1.z;
-
-                let length = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
-
-                if length > model.r_max {
-                    continue;
-                }
-
-                edge_index_origin_colmaj.push(index1 as i32);
-                edge_index_target_colmaj.push(index2 as i32);
-                lengths_colmaj.push(length);
-                vectors_colmaj.push(delta_x);
-                vectors_colmaj.push(delta_y);
-                vectors_colmaj.push(delta_z);
-                num_e += 1;
-            }
-        }
-
-        (
-            num_e,
-            Tensor::from_vec_col_major(vec![num_e], edge_index_origin_colmaj)?,
-            Tensor::from_vec_col_major(vec![num_e], edge_index_target_colmaj)?,
-            Tensor::from_vec_col_major(vec![1, num_e], lengths_colmaj)?, // [1, num_e]; regular r in the paper
-            Tensor::from_vec_col_major(vec![3, num_e], vectors_colmaj)?, // [3, num_e]; bold r in the paper
-        )
-    };
-    println!("edge_index_origin");
-    edge_index_origin.print()?;
-    println!("edge_index_target");
-    edge_index_target.print()?;
-    println!("lengths");
-    lengths.print()?;
-    println!("vectors");
-    vectors.print()?;
-    // num_e: N_edges in the paper
 
     // In reference implementation (mace-torch),
     // `edge_index` doesn't carry `position`'s grad graph,
     // while `lengths` and `vectors` do.
-    let (_num_e_, edge_index_origin_, edge_index_target_) = {
+    let (num_e, edge_index_origin, edge_index_target) = {
         let mut edge_index_origin_colmaj = Vec::new();
         let mut edge_index_target_colmaj = Vec::new();
         let mut num_e = 0;
@@ -411,10 +359,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Tensor::from_vec_col_major(vec![num_e], edge_index_target_colmaj)?,
         )
     };
-    println!("edge_index_origin_");
-    edge_index_origin_.print()?;
-    println!("edge_index_target_");
-    edge_index_target_.print()?;
+    // num_e: N_edges in the paper
 
     // What I've called "edge_index_origin" and "target" are called "sender" and "receiver" in mace-torch source code respectively.
     //
@@ -426,7 +371,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // position_origin[e] = position[edge_index_origin_[e]]
         // gather again
         let position_origin = positions.gather(
-            &edge_index_origin_,
+            &edge_index_origin,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -439,7 +384,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         position_origin.print()?;
 
         let position_target = positions.gather(
-            &edge_index_target_,
+            &edge_index_target,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -453,15 +398,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         position_target.sub(&position_origin, &mut engine)?
     }; // [3, num_e]
-    vectors.print()?;
-    // ok
 
     let lengths = vectors
         .reduce_sum_squares(Some(&[0]), &mut engine)?
         .sqrt(&mut engine)?; // [num_e]
-    lengths.print()?;
-
-    exit(1);
 
     // [num_e, 2]
     // edge_index.print()?;
@@ -508,6 +448,187 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Tensor::from_vec_col_major(vec![num_y, num_e], colmaj_sci)?
     }; // [num_y, num_e]; Y in the paper
+    // edge_attrs.print()?;
+    println!("{:?}", edge_attrs.shape());
+    for j in 0..16 {
+        for i in 0..num_e {
+            print!("{:>10.3e} ", edge_attrs.get::<f64>(&[j, i])?);
+        }
+        println!();
+    }
+
+    // In reference implementation (mace-torch),
+    // edge_attrs carries grad graph.
+    // That means I can't use tsci
+    // because the shperical harmonics function receives not tenferro (eager) tensors but f64 and returns f64
+    // tenferro-specials is planned (https://github.com/tensor4all/tenferro-sci-rs#planned-crates)
+    // but the crate has not been  published yet.
+    // I'm really looking forward when tenferro-specials is published !
+    // it'd be amazing
+    //
+    // Some new functions added since I've checked the cargo doc of tsci-specials last time
+    // sph_legendre_p_all sph_harm_y sph_harm_y_all etc
+    // they may be useful for this engine if tenferro-specials is released
+    //
+    // I have to write spherical harmonics formula in Rust
+    // with retaining the grad graph.
+    let edge_attrs_ = {
+        let x = vectors.slice(
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![1, num_e],
+                strides: vec![1, 1],
+            },
+            &mut engine,
+        )?;
+        let y = vectors.slice(
+            SliceConfig {
+                starts: vec![1, 0],
+                limits: vec![2, num_e],
+                strides: vec![1, 1],
+            },
+            &mut engine,
+        )?;
+        let z = vectors.slice(
+            SliceConfig {
+                starts: vec![2, 0],
+                limits: vec![3, num_e],
+                strides: vec![1, 1],
+            },
+            &mut engine,
+        )?;
+        println!("---- A ----");
+
+        // let x = x.reshape(&[num_e], &mut engine)?;
+        // let y = y.reshape(&[num_e], &mut engine)?;
+        // let z = z.reshape(&[num_e], &mut engine)?;
+        // println!("---- B ----");
+
+        let ux = x.div(&lengths, &mut engine)?;
+        let uy = y.div(&lengths, &mut engine)?;
+        let uz = z.div(&lengths, &mut engine)?;
+        println!("---- C ----");
+
+        // Revive the code from commit 3cec635.
+        // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
+        // for the formulae of Ylm.
+
+        // let y00 = 1.0f64;
+        let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
+        println!("---- 0 ----");
+
+        // let y10 = (3.0f64).sqrt() * ex;
+        let y10 = ux.scale_real((3.0f64).sqrt(), &mut engine)?;
+        // let y11 = (3.0f64).sqrt() * ey;
+        let y11 = uy.scale_real((3.0f64).sqrt(), &mut engine)?;
+        // let y12 = (3.0f64).sqrt() * ez;
+        let y12 = uz.scale_real((3.0f64).sqrt(), &mut engine)?;
+        println!("---- 1 ----");
+
+        // let y20 = (15.0f64).sqrt() * ez * ex;
+        let y20 = uz
+            .mul(&ux, &mut engine)?
+            .scale_real((15.0f64).sqrt(), &mut engine)?;
+        // let y21 = (15.0f64).sqrt() * ex * ey;
+        let y21 = ux
+            .mul(&uy, &mut engine)?
+            .scale_real((15.0f64).sqrt(), &mut engine)?;
+        // let y22 = (5.0f64).sqrt() * (ey * ey - ez * ez / 2.0 - ex * ex / 2.0);
+        let y22 = uy
+            .mul(&uy, &mut engine)?
+            .sub(
+                &uz.mul(&uz, &mut engine)?.scale_real(0.5, &mut engine)?,
+                &mut engine,
+            )?
+            .sub(
+                &ux.mul(&ux, &mut engine)?.scale_real(0.5, &mut engine)?,
+                &mut engine,
+            )?;
+        // let y23 = (15.0f64).sqrt() * ey * ez;
+        let y23 = uy
+            .mul(&uz, &mut engine)?
+            .scale_real((15.0f64).sqrt(), &mut engine)?;
+        // let y24 = (15.0f64).sqrt() * (ez * ez / 2.0 - ex * ex / 2.0);
+        let y24 = uz
+            .mul(&uz, &mut engine)?
+            .scale_real(0.5, &mut engine)?
+            .sub(
+                &ux.mul(&ux, &mut engine)?.scale_real(0.5, &mut engine)?,
+                &mut engine,
+            )?
+            .scale_real((15.0f64).sqrt(), &mut engine)?;
+        println!("---- 2 ----");
+
+        // let y30 = (42.0f64).sqrt() / 6.0 * (y20 * ez + y24 * ex);
+        let y30 = y20
+            .mul(&uz, &mut engine)?
+            .add(&y24.mul(&ux, &mut engine)?, &mut engine)?
+            .scale_real((42.0f64).sqrt(), &mut engine)?;
+        // let y31 = (7.0f64).sqrt() * y20 * ey;
+        let y31 = y20
+            .mul(&uy, &mut engine)?
+            .scale_real((7.0f64).sqrt(), &mut engine)?;
+        // let y32 = (168.0f64).sqrt() / 8.0 * (4.0 * ey * ey - ex * ex - ez * ez) * ex;
+        let y32 = uy
+            .mul(&uy, &mut engine)?
+            .scale_real(4.0, &mut engine)?
+            .sub(&ux.mul(&ux, &mut engine)?, &mut engine)?
+            .sub(&uz.mul(&uz, &mut engine)?, &mut engine)?
+            .mul(&ux, &mut engine)?
+            .scale_real(168.0, &mut engine)?;
+        // let y33 = (7.0f64).sqrt() / 2.0 * ey * (2.0 * ey * ey - 3.0 * ex * ex - 3.0 * ez * ez);
+        let y33 = uy
+            .mul(&uy, &mut engine)?
+            .scale_real(2.0, &mut engine)?
+            .sub(
+                &ux.mul(&ux, &mut engine)?.scale_real(3.0, &mut engine)?,
+                &mut engine,
+            )?
+            .sub(
+                &uz.mul(&uz, &mut engine)?.scale_real(3.0, &mut engine)?,
+                &mut engine,
+            )?
+            .mul(&uy, &mut engine)?
+            .scale_real((7.0f64).sqrt() / 2.0, &mut engine)?; // So long!
+        // let y34 = (168.0f64).sqrt() / 8.0 * ez * (4.0 * ey * ey - ex * ex - ez * ez);
+        let y34 = uy
+            .mul(&uy, &mut engine)?
+            .scale_real(4.0, &mut engine)?
+            .sub(&ux.mul(&ux, &mut engine)?, &mut engine)?
+            .sub(&uz.mul(&uz, &mut engine)?, &mut engine)?
+            .mul(&uz, &mut engine)?
+            .scale_real((168.0f64).sqrt() / 8.0, &mut engine)?;
+        // let y35 = (7.0f64).sqrt() * y24 * ey;
+        let y35 = y24
+            .mul(&uy, &mut engine)?
+            .scale_real((7.0f64).sqrt(), &mut engine)?;
+        // let y36 = (42.0f64).sqrt() / 6.0 * (y24 * ez - y20 * ex);
+        let y36 = y24
+            .mul(&uz, &mut engine)?
+            .sub(&y20.mul(&ux, &mut engine)?, &mut engine)?
+            .scale_real((42.0f64).sqrt() / 6.0, &mut engine)?;
+        // Finished!
+        println!("---- 3 ----");
+
+        Tensor::concatenate(
+            &[
+                &y00, &y10, &y11, &y12, &y20, &y21, &y22, &y23, &y24, &y30, &y31, &y32, &y33, &y34,
+                &y35, &y36,
+            ],
+            0,
+            &mut engine,
+        )?
+    }; // [16, num_e]
+    println!("---- 4 ----");
+    println!("{:?}", edge_attrs_.shape());
+    for j in 0..16 {
+        for i in 0..num_e {
+            print!("{:>10.3e} ", edge_attrs_.get::<f64>(&[j, i])?);
+        }
+        println!();
+    }
+
+    exit(1);
 
     // ---- port edge_feats ----
     // Probably ref. [29] in the paper; I haven't read it yet though.
