@@ -1103,9 +1103,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     // perhaps I can use tenferro ad?
 
     {
-        let _energy = &inter_e;
-        let _positions = &positions;
-
         runtime.with_eager_session(&mut engine, |s| s.backward(&inter_e))?;
 
         let grad = e_positions.grad(); // result
@@ -1117,7 +1114,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         let grad = grad.unwrap(); // `GradientValue`
         println!("{grad:?}");
 
-        grad.tensor_read().unwrap().as_tensor().unwrap().print()?;
+        let forces = grad
+            .tensor_read()
+            .unwrap()
+            .as_tensor()
+            .unwrap()
+            .neg(&mut engine)?;
+        forces.print()?;
+
         // Finally! I obtain force vectors!
 
         // This is the first time I use tenferro AD.
