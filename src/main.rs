@@ -598,7 +598,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             0,
         )
     })?; // [16, num_e]
-    let edge_attrs = e_edge_attrs.tensor_read().as_tensor().unwrap();
 
     // ---- port edge_feats ----
     // Probably ref. [29] in the paper; I haven't read it yet though.
@@ -676,7 +675,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         s.mul(&radial, &fcut)
     })?; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
-    let edge_feats = e_edge_feats.tensor_read().as_tensor().unwrap();
 
     println!("num_z: {}", model.num_z);
     println!("num_k: {}", num_k);
@@ -943,7 +941,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let x = &c; // [128, num_i] ~features
             let w = model.readouts_1_linear_1_weight;
             let w = s.constant_from(w.duplicate()?)?;
-            let w = s.reshape(&w, &[16, 128])?; // ~reshape_3
+            let w = s.reshape(&w, [16, 128])?; // ~reshape_3
 
             let tensordot = s.einsum(&[x, &w], "βα,γβ->γα")?; // [16, num_i]
 
@@ -980,7 +978,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
             let linear_weight = s.constant_from(model.readouts_1_linear_2_weight.duplicate()?)?;
 
-            let tensordot = s.einsum(&[&x, &linear_weight], "βα,β->α")?;
+            let tensordot = s.einsum(&[x, &linear_weight], "βα,β->α")?;
 
             let mul = s.scale_real(&tensordot, MAGIC_2500);
 
@@ -1013,7 +1011,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         for node_es in &node_es_list {
             // node_es // [num_i]
             let node_es =
-                runtime.with_eager_session(&mut engine, |s| s.reshape(&node_es, &[num_i, 1]))?;
+                runtime.with_eager_session(&mut engine, |s| s.reshape(node_es, [num_i, 1]))?;
             vec.push(node_es);
         }
         vec
@@ -1329,14 +1327,14 @@ fn calculate_product(
         // W_(k L, ~k) in the paper
         let weight = s.constant_from(product.linear_weight.duplicate()?)?;
 
-        let weight = s.reshape(&weight, &[num_k, num_k])?;
+        let weight = s.reshape(&weight, [num_k, num_k])?;
 
         let a = s.scale_real(&e_node_feats, MAGIC_8838)?; // [num_k, num_i]
 
         // The first term of the RHS of Eq. (12) in the paper
         let result = s.einsum(&[&weight, &a], "Kk,ki->Ki")?; // [num_k, num_i]
 
-        s.add(&result, &e_sc)
+        s.add(&result, e_sc)
     })?;
 
     Ok(e_result)
@@ -1446,14 +1444,12 @@ fn calculate_interaction(
     let e_node_feats = runtime.with_eager_session(engine, |s| {
         let weight = interaction.linear_up_weight;
         let weight = s.constant_from(weight.duplicate()?)?;
-        let weight = s.reshape(&weight, &[num_k, num_k])?;
+        let weight = s.reshape(&weight, [num_k, num_k])?;
 
-        let a = s.scale_real(&e_node_feats, MAGIC_8838)?; // [num_k, num_i]
+        let a = s.scale_real(e_node_feats, MAGIC_8838)?; // [num_k, num_i]
 
         s.einsum(&[&weight, &a], "Kk,ki->Ki") // [num_k, num_i]
     })?;
-
-    let node_feats = e_node_feats.tensor_read().as_tensor().unwrap();
 
     // ==== 2026-12-03 ====
 
@@ -1516,7 +1512,6 @@ fn calculate_interaction(
         let x = s.scale_real(&x, MAGIC_1679)?;
         s.einsum(&[&e_w3, &x], "βα,αe->βe") // [num_k * 4, num_e]; R in the paper
     })?;
-    let tp_weights = e_tp_weights.tensor_read().as_tensor().unwrap();
 
     // ---- Port `mji` ----
 
@@ -1619,44 +1614,44 @@ fn calculate_interaction(
             // ~~~~ slices of x2 ~~~~
 
             let a0 = s.slice(
-                &x2,
+                x2,
                 SliceConfig {
                     starts: vec![0, 0],
                     limits: vec![1, num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let a0_ = s.reshape(&a0, &[1, num_e])?;
+            let a0_ = s.reshape(&a0, [1, num_e])?;
 
             let a1 = s.slice(
-                &x2,
+                x2,
                 SliceConfig {
                     starts: vec![1, 0],
                     limits: vec![4, num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let a1_ = s.reshape(&a1, &[3, num_e])?;
+            let a1_ = s.reshape(&a1, [3, num_e])?;
 
             let a2 = s.slice(
-                &x2,
+                x2,
                 SliceConfig {
                     starts: vec![4, 0],
                     limits: vec![9, num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let a2_ = s.reshape(&a2, &[5, num_e])?;
+            let a2_ = s.reshape(&a2, [5, num_e])?;
 
             let a3 = s.slice(
-                &x2,
+                x2,
                 SliceConfig {
                     starts: vec![9, 0],
                     limits: vec![16, num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let a3_ = s.reshape(&a3, &[7, num_e])?;
+            let a3_ = s.reshape(&a3, [7, num_e])?;
 
             // ~~~~ slices of w ~~~~
 
@@ -1668,7 +1663,7 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let b0_ = s.reshape(&b0, &[num_k, num_e])?;
+            let b0_ = s.reshape(&b0, [num_k, num_e])?;
 
             let b1 = s.slice(
                 &w,
@@ -1678,7 +1673,7 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let b1_ = s.reshape(&b1, &[num_k, num_e])?;
+            let b1_ = s.reshape(&b1, [num_k, num_e])?;
 
             let b2 = s.slice(
                 &w,
@@ -1688,7 +1683,7 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let b2_ = s.reshape(&b2, &[num_k, num_e])?;
+            let b2_ = s.reshape(&b2, [num_k, num_e])?;
 
             let b3 = s.slice(
                 &w,
@@ -1698,25 +1693,25 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let b3_ = s.reshape(&b3, &[num_k, num_e])?;
+            let b3_ = s.reshape(&b3, [num_k, num_e])?;
 
             // ~~~~ einsums ~~~~
 
             let c0 = s.einsum(&[&x1, &b0_], "ke,ke->ke")?;
             let c0 = s.einsum(&[&c0, &a0_], "ke,me->mke")?;
-            let c0 = s.reshape(&c0, &[num_k, num_e])?;
+            let c0 = s.reshape(&c0, [num_k, num_e])?;
 
             let c1 = s.einsum(&[&x1, &b1_], "ke,ke->ke")?;
             let c1 = s.einsum(&[&c1, &a1_], "ke,me->mke")?;
-            let c1 = s.reshape(&c1, &[num_k * 3, num_e])?;
+            let c1 = s.reshape(&c1, [num_k * 3, num_e])?;
 
             let c2 = s.einsum(&[&x1, &b2_], "ke,ke->ke")?;
             let c2 = s.einsum(&[&c2, &a2_], "ke,me->mke")?;
-            let c2 = s.reshape(&c2, &[num_k * 5, num_e])?;
+            let c2 = s.reshape(&c2, [num_k * 5, num_e])?;
 
             let c3 = s.einsum(&[&x1, &b3_], "ke,ke->ke")?;
             let c3 = s.einsum(&[&c3, &a3_], "ke,me->mke")?;
-            let c3 = s.reshape(&c3, &[num_k * 7, num_e])?;
+            let c3 = s.reshape(&c3, [num_k * 7, num_e])?;
 
             s.concatenate(&[&c0, &c1, &c2, &c3], 0) // [num_k * 16, num_e]
         };
@@ -1726,7 +1721,6 @@ fn calculate_interaction(
         mji
     })?;
 
-    let mji = e_mji.tensor_read().as_tensor().unwrap();
     // ==== 2026-11-11 ====
 
     // ---- Port `message` ----
@@ -1831,7 +1825,7 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
         )?;
-        let a0 = s.reshape(&a0, &[1, num_k, num_i])?;
+        let a0 = s.reshape(&a0, [1, num_k, num_i])?;
 
         let a1 = s.slice(
             &message,
@@ -1841,7 +1835,7 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
         )?;
-        let a1 = s.reshape(&a1, &[3, num_k, num_i])?;
+        let a1 = s.reshape(&a1, [3, num_k, num_i])?;
 
         let a2 = s.slice(
             &message,
@@ -1851,7 +1845,7 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
         )?;
-        let a2 = s.reshape(&a2, &[5, num_k, num_i])?;
+        let a2 = s.reshape(&a2, [5, num_k, num_i])?;
 
         let a3 = s.slice(
             &message,
@@ -1861,7 +1855,7 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
         )?;
-        let a3 = s.reshape(&a3, &[7, num_k, num_i])?;
+        let a3 = s.reshape(&a3, [7, num_k, num_i])?;
 
         // ~+~+~+~
 
@@ -1877,7 +1871,7 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
-        let b0 = s.reshape(&b0, &[num_k, num_k])?;
+        let b0 = s.reshape(&b0, [num_k, num_k])?;
 
         let b1 = s.slice(
             &linear_weight,
@@ -1887,7 +1881,7 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
-        let b1 = s.reshape(&b1, &[num_k, num_k])?;
+        let b1 = s.reshape(&b1, [num_k, num_k])?;
 
         let b2 = s.slice(
             &linear_weight,
@@ -1897,7 +1891,7 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
-        let b2 = s.reshape(&b2, &[num_k, num_k])?;
+        let b2 = s.reshape(&b2, [num_k, num_k])?;
 
         let b3 = s.slice(
             &linear_weight,
@@ -1907,7 +1901,7 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
-        let b3 = s.reshape(&b3, &[num_k, num_k])?;
+        let b3 = s.reshape(&b3, [num_k, num_k])?;
 
         // =-=-=-=-=-=-=
 
