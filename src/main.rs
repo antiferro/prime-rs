@@ -153,7 +153,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
     // (actually a colvec becomes a rowvec in PyTorch).
 
+    /*
     let node_e0 = [model.atomic_energies, &node_attrs].einsum("k,ki->i", &mut engine)?; // [num_i]; E^(0) in the paper
+    let e_node_e0 = runtime.constant_from(node_e0)?;
+    */
+
+    let e_node_e0 = runtime.with_eager_session(&mut engine, |s| {
+        let atomic_energies = s.constant_from(model.atomic_energies.duplicate()?)?;
+        s.einsum(&[&atomic_energies, &e_node_attrs], "k,ki->i")
+    })?;
 
     // TODO: Consider using tenferro's `scatter` etc.
     // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.
@@ -162,7 +170,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // `scatter_sum` is defined in `mace/tools/scatter`.
 
-    let e0 = [&node_e0].einsum("i->", &mut engine)?; // []
+    // let e0 = [&node_e0].einsum("i->", &mut engine)?; // []
+    let e_e0 = runtime.with_eager_session(&mut engine, |s| s.einsum(&[&e_node_e0], "i->"))?; // [] // It can be rewritten with reduce sum
+    //let e_e0 = runtime.constant_from(e0)?;
 
     // TODO: At least for the config I'm testing (CH3OCOOCH3), e0 is just a sum of
     // node_e0. I'm not sure at this point it holds for any cases.
@@ -1035,25 +1045,51 @@ fn main() -> Result<(), Box<dyn Error>> {
         .mul(&node_inter_es, &mut engine)?
         .add(model.shift, &mut engine)?;
     // ok
+    */
+
+    let node_inter_es = runtime.with_eager_session(&mut engine, |s| {
+        let scale = s.constant_from(model.scale.duplicate()?)?;
+        let shift = s.constant_from(model.shift.duplicate()?)?;
+
+        let x = s.mul(&scale, &node_inter_es)?;
+        s.add(&x, &shift)
+    })?;
 
     // ----
 
+    /*
     let inter_e = node_inter_es.reduce_sum(None, &mut engine)?; // []
     println!("inter_e");
     inter_e.print()?;
     // ok
+    */
 
+    let inter_e =
+        runtime.with_eager_session(&mut engine, |s| s.reduce_sum(&node_inter_es, None))?;
+    inter_e.tensor_read().as_tensor().unwrap().print()?;
+    // OK!
+
+    /*
     let total_energy = e0.add(&inter_e, &mut engine)?; // []
     println!("total_energy");
     total_energy.print()?;
     // ok
+    */
 
+    let total_energy = runtime.with_eager_session(&mut engine, |s| s.add(&e_e0, &inter_e))?;
+    total_energy.tensor_read().as_tensor().unwrap().print()?;
+
+    /*
     let node_energy = node_e0.add(&node_inter_es, &mut engine)?; // [num_i]; E in the paper
     println!("node_eneregy");
     node_energy.print()?;
     // ok
+    */
+    let node_energy =
+        runtime.with_eager_session(&mut engine, |s| s.add(&e_node_e0, &node_inter_es))?;
+    node_energy.tensor_read().as_tensor().unwrap().print()?;
 
-    // Energy is calculated.
+    // Finally, energy is calculated again!
 
     // ---- port get_outputs ----
 
@@ -1132,8 +1168,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         // <position tensor> <=== | grad of the operations       | <---------+
         //                        +------------------------------+
     }
-
-    */
 
     Ok(())
 }
