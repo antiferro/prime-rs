@@ -1027,92 +1027,6 @@ fn calculate_product(
     //
 
     // Eq. (10) and Eq. (11) in the paper
-    let node_feats = {
-        // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
-        // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
-        // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
-        // The "pseudocode" actually works as a valid python somehow.
-
-        // let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
-
-        // ---- The ν = 3 term of Eq (11) in the paper ----
-
-        println!("---- D ----");
-        let c_tensor = [
-            product.symmetric_contractions_contractions_0_u_matrix_3, // [23, 16, 16, 16]
-            product.symmetric_contractions_contractions_0_weights_max, // [num_k, 23, num_z]
-            node_attrs,                                               // [num_z, num_i]
-        ]
-        .einsum("ηαβγ,kηz,zi->αβγki", engine)?;
-
-        let out = [node_feats, &c_tensor].einsum("αki,αβγki->βγki", engine)?;
-        // Now I see the pattern among nu=3, 2, and 1
-
-        // ==== 2026-12-15 ====
-
-        // contract_weights; .code again
-
-        // TODO: 2 is at least for MACE-MP-0a-small.
-        // I've not checked the other models yet and the number may or may not vary.
-        // let loop_times = 2;
-
-        // ---- The ν = 2 term of Eq (11) in the paper ----
-
-        // let i = 0;
-
-        /*
-        let x__ = &model[&format!(
-            "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
-            correlation - i - 1
-        )];
-        */
-
-        println!("---- E ----");
-        let c_tensor = [
-            product.symmetric_contractions_contractions_0_u_matrix_2, // [4, 16, 16]
-            product.symmetric_contractions_contractions_0_weights_0,  // [num_k, 4, num_z]
-            node_attrs,                                               // [num_z, num_i]
-        ]
-        .einsum("ηαβ,kηz,zi->αβki", engine)?;
-
-        let c_tensor = c_tensor.add(&out, engine)?;
-
-        // print(contract_features.code)
-        // It's just an einsum
-        let out = [node_feats, &c_tensor].einsum("αki,αβki->βki", engine)?;
-
-        // ---- The ν = 1 term of the Eq (11) in the paper ----
-
-        // let i = 1;
-
-        /*
-        let x__ = &model[&format!(
-            "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
-            correlation - i - 1
-        )];
-        */
-
-        println!("---- F ----");
-        let c_tensor = [
-            product.symmetric_contractions_contractions_0_u_matrix_1, // [1, 16]
-            product.symmetric_contractions_contractions_0_weights_1,  // [num_k, 1, num_z]
-            node_attrs,                                               // [num_z, num_i]
-        ]
-        .einsum("ηα,kη8,8i->αki", engine)?;
-
-        let c_tensor = c_tensor.add(&out, engine)?;
-
-        // print(contract_features.code)
-        // It's just an einsum again
-        let out = [node_feats, &c_tensor].einsum("αki,αki->ki", engine)?;
-
-        // 23, 4, 1?
-        // probably they're η_ν
-
-        out
-    };
-
-    // Eq. (10) and Eq. (11) in the paper
     // Algorithm 1 in the paper
     let e_node_feats = runtime.with_eager_session(engine, |s| {
         // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
@@ -1235,28 +1149,7 @@ fn calculate_product(
         // probably they're η_ν
     })?;
 
-    let node_feats_ = e_node_feats.tensor_read().as_tensor().unwrap();
-    println!("\x1b[90mSTART\x1b[39m");
-    for k in 0..num_k {
-        for i in 0..12 {
-            let a: f64 = *node_feats.get(&[k, i])?;
-            let b: f64 = *node_feats_.get(&[k, i])?;
-            /*
-            if (a - b).abs() <= 1e-9 {
-                print!("\x1b[32m+\x1b[39m");
-            } else {
-                print!("\x1b[31mX\x1b[39m");
-            }
-            */
-            // if (a - b).abs() >= 1e-9 {
-            if a != b {
-                println!("\x1b[31m{k}, {i}\x1b[39m");
-            }
-        }
-        // println!();
-    }
-    println!("\x1b[90mEND\x1b[39m");
-    exit(1);
+    let node_feats = e_node_feats.tensor_read().as_tensor().unwrap();
 
     // ---- port self.linear ----
 
@@ -1281,6 +1174,44 @@ fn calculate_product(
 
     // Eq. (12) in the paper
     let result = result.add(&sc, engine)?;
+
+    // Eq. (12) in the paper
+    let e_result = runtime.with_eager_session(engine, |s| {
+        // W_(k L, ~k) in the paper
+        let weight = s.constant_from(product.linear_weight.duplicate()?)?;
+
+        let weight = s.reshape(&weight, &[num_k, num_k])?;
+
+        let a = s.scale_real(&e_node_feats, MAGIC_8838)?; // [num_k, num_i]
+
+        // The first term of the RHS of Eq. (12) in the paper
+        let result = s.einsum(&[&weight, &a], "Kk,ki->Ki")?; // [num_k, num_i]
+
+        s.add(&result, &e_sc)
+    })?;
+
+    let result_ = e_result.tensor_read().as_tensor().unwrap();
+    println!("\x1b[90mSTART\x1b[39m");
+    for k in 0..num_k {
+        for i in 0..12 {
+            let a: f64 = *result.get(&[k, i])?;
+            let b: f64 = *result_.get(&[k, i])?;
+            /*
+            if (a - b).abs() <= 1e-9 {
+                print!("\x1b[32m+\x1b[39m");
+            } else {
+                print!("\x1b[31mX\x1b[39m");
+            }
+            */
+            // if (a - b).abs() >= 1e-9 {
+            if a != b {
+                println!("\x1b[31m{k}, {i}\x1b[39m");
+            }
+        }
+        // println!();
+    }
+    println!("\x1b[90mEND\x1b[39m");
+    exit(1);
 
     Ok(result)
 }
