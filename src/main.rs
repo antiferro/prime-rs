@@ -1354,155 +1354,6 @@ fn calculate_interaction(
     print!("\x1b[91mx\n{}\x1b[39m", x.format()?);
 
     */
-    let x = node_feats.gather(
-        // node_feats: 'operand' in the XLA documentation
-        edge_index_origin, // 'start_indices'
-        GatherConfig {
-            offset_dims: vec![0],
-            collapsed_slice_dims: vec![1],
-            start_index_map: vec![1],
-            index_vector_dim: 1,
-            slice_sizes: vec![num_k, 1], // 'slice_sizes'
-        },
-        engine,
-    )?;
-    // Okay
-    // The `indices` (`edge_index_origin` here) is a
-    // 1 (index_vector_dim) dimensional tensor.
-    // Each content in `indices` is the index to
-    // a column (i.e., 1st index (0-based), collapsed_slice_dims).
-    // of `self` (`node_feats` here).
-    // Then for each content slice `self` accordingly with size `slice_sizes`.
-    //
-    // I haven't fully understood the API of CoreOps::gather
-    // but anyways I get the correct tensor (TODO)
-
-    // About the docs.rs of `CoreOps::gather`, where is "the gather test"?
-    //
-    // https://docs.pytorch.org/docs/2.14/generated/torch.gather.html
-    // https://openxla.org/xla/operation_semantics#gather
-    // https://openxla.org/stablehlo/spec#gather
-
-    // print!("\x1b[92mx_\n{}\x1b[39m", x_.format()?);
-
-    // put `print(self._compiled_main_left_right.code) in `forward`
-
-    // ==== 2026-12-09 ====
-
-    // ==== 2026-12-10 ====
-
-    let mji = {
-        let x1 = x;
-        let x2 = edge_attrs; // called "y" in Python e3nn source; Y in the paper
-        let w = tp_weights; // called "real_weight" in Python e3nn source
-
-        // ~~~~ slices of x2 ~~~~
-
-        let a0 = x2.slice(
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![1, num_e],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a0_ = a0.reshape(&[1, num_e], engine)?;
-
-        let a1 = x2.slice(
-            SliceConfig {
-                starts: vec![1, 0],
-                limits: vec![4, num_e],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a1_ = a1.reshape(&[3, num_e], engine)?;
-
-        let a2 = x2.slice(
-            SliceConfig {
-                starts: vec![4, 0],
-                limits: vec![9, num_e],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a2_ = a2.reshape(&[5, num_e], engine)?;
-
-        let a3 = x2.slice(
-            SliceConfig {
-                starts: vec![9, 0],
-                limits: vec![16, num_e],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let a3_ = a3.reshape(&[7, num_e], engine)?;
-
-        // ~~~~ slices of w ~~~~
-
-        let b0 = w.slice(
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![num_k, num_e],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let b0_ = b0.reshape(&[num_k, num_e], engine)?;
-
-        let b1 = w.slice(
-            SliceConfig {
-                starts: vec![num_k, 0],
-                limits: vec![num_k * 2, num_e],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let b1_ = b1.reshape(&[num_k, num_e], engine)?;
-
-        let b2 = w.slice(
-            SliceConfig {
-                starts: vec![num_k * 2, 0],
-                limits: vec![num_k * 3, num_e],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let b2_ = b2.reshape(&[num_k, num_e], engine)?;
-
-        let b3 = w.slice(
-            SliceConfig {
-                starts: vec![num_k * 3, 0],
-                limits: vec![num_k * 4, num_e],
-                strides: vec![1, 1],
-            },
-            engine,
-        )?;
-        let b3_ = b3.reshape(&[num_k, num_e], engine)?;
-
-        // ~~~~ einsums ~~~~
-
-        let c0 = [&x1, &b0_].einsum("ke,ke->ke", engine)?;
-        let c0 = [&c0, &a0_].einsum("ke,me->mke", engine)?;
-        let c0 = c0.reshape(&[num_k, num_e], engine)?;
-
-        let c1 = [&x1, &b1_].einsum("ke,ke->ke", engine)?;
-        let c1 = [&c1, &a1_].einsum("ke,me->mke", engine)?;
-        let c1 = c1.reshape(&[num_k * 3, num_e], engine)?;
-
-        let c2 = [&x1, &b2_].einsum("ke,ke->ke", engine)?;
-        let c2 = [&c2, &a2_].einsum("ke,me->mke", engine)?;
-        let c2 = c2.reshape(&[num_k * 5, num_e], engine)?;
-
-        let c3 = [&x1, &b3_].einsum("ke,ke->ke", engine)?;
-        let c3 = [&c3, &a3_].einsum("ke,me->mke", engine)?;
-        let c3 = c3.reshape(&[num_k * 7, num_e], engine)?;
-
-        Tensor::concatenate(&[&c0, &c1, &c2, &c3], 0, engine)? // [num_k * 16, num_e]
-    };
-    // Finally I have mji
-    // ??? in the paper? The name `mji` implies it's Eq. (11)?
-
     let e_mji = runtime.with_eager_session(engine, |s| {
         let edge_index_origin = s.constant_from(edge_index_origin.duplicate()?)?;
 
@@ -1658,29 +1509,7 @@ fn calculate_interaction(
         mji
     })?;
 
-    let mji_ = e_mji.tensor_read().as_tensor().unwrap();
-    println!("\x1b[90mSTART\x1b[39m");
-    for n in 0..(num_k * 4) {
-        for e in 0..num_e {
-            let a: f64 = *mji.get(&[n, e])?;
-            let b: f64 = *mji_.get(&[n, e])?;
-            /*
-            if (a - b).abs() <= 1e-9 {
-                print!("\x1b[32m+\x1b[39m");
-            } else {
-                print!("\x1b[31mX\x1b[39m");
-            }
-            */
-            // if (a - b).abs() >= 1e-9 {
-            if a != b {
-                println!("\x1b[31m{n}, {e}\x1b[39m");
-            }
-        }
-        // println!();
-    }
-    println!("\x1b[90mEND\x1b[39m");
-    exit(1);
-
+    let mji = e_mji.tensor_read().as_tensor().unwrap();
     // ==== 2026-11-11 ====
 
     // ---- Port `message` ----
@@ -1884,6 +1713,230 @@ fn calculate_interaction(
         let y = Tensor::concatenate(&[&x0, &x1, &x2, &x3], 0, engine)?;
         y.div(interaction.avg_num_neighbors, engine)? // [2048, num_i]
     };
+
+    let e_message = runtime.with_eager_session(engine, |s| {
+        /*
+        let index = index.broadcast_in_dim(&[2048, num_e], &[1], engine)?; // [2048, num_e]
+        println!("index");
+        index.print()?;
+        */
+
+        let src = e_mji;
+
+        /*
+        let x = Tensor::zeros(DType::F64, vec![num_i, 2048])?;
+        let x = x
+        */
+        /*
+        // `scatter_sum` operation
+        // consider Using `scatter` of tenferro TODO!
+        let mut colmaj = Vec::new();
+        for idx_config_atoms in 0..num_i {
+            for idx_j in 0..(16 * num_k) {
+                let mut value = 0.0;
+                for (idx_edges, idx_config_atoms_) in
+                    edge_index_target.as_slice::<i32>()?.iter().enumerate()
+                {
+                    if (*idx_config_atoms_ as usize) == idx_config_atoms {
+                        value += src.get(&[idx_j, idx_edges])?;
+                    }
+                }
+                colmaj.push(value);
+            }
+        }
+        let message = Tensor::from_vec_col_major(vec![16 * num_k, num_i], colmaj)?;
+        // success!
+        // my triple for loops is not elegant though TODO
+        // And it might cause issues for autodiff, which I may use for force calculation later.
+
+        println!("edge_index_target");
+        edge_index_target.print()?;
+
+        println!("src");
+        src.print()?;
+
+        println!("message");
+        message.print()?;
+        */
+
+        // scatter
+        // docs.rs tenferro-runtime: What is the "`scatter` tests`?
+
+        // edge_index_target [num_e] -> i
+        // src [num_k * 16, num_e]
+        // message [num_k * 16 (:= num_j), num_i]
+        //
+        // message[j, i] = ∑_e src[j, e] δ(edge_index_target[e], i)
+
+        let edge_index_target = s.constant_from(edge_index_target.duplicate()?)?;
+
+        let z = s.constant_from(Tensor::zeros(DType::F64, vec![num_k * 16, num_i])?)?;
+
+        let message = s.scatter(
+            &z,
+            &edge_index_target,
+            &src,
+            ScatterConfig {
+                update_window_dims: vec![0],
+                inserted_window_dims: vec![1],
+                scatter_dims_to_operand_dims: vec![1],
+                index_vector_dim: 1,
+            },
+        )?;
+        // Get the desired result by chance after some try-and-error!
+        // TODO: understand the `CoreOps::scatter` API
+
+        // In the reference implementation (mace-torch),
+        // there is a step `truncate_ghosts`.
+        // Just for now i don't implement it.
+        // (I don't see any effect of `truncate_ghosts` in my
+        // specific test case (CH3OCOOCH3 and mace-mp-0a-small model))
+
+        // ---- Port `self.linear(message) / self.avg_num_neighbors` ----
+        // Compiled graph on e3 again
+        // a0 to a3: ϕ in the "Deep Dive" notebook
+
+        let a0 = s.slice(
+            &message,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![num_k, num_i],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a0 = s.reshape(&a0, &[1, num_k, num_i])?;
+
+        let a1 = s.slice(
+            &message,
+            SliceConfig {
+                starts: vec![num_k, 0],
+                limits: vec![num_k * 4, num_i],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a1 = s.reshape(&a1, &[3, num_k, num_i])?;
+
+        let a2 = s.slice(
+            &message,
+            SliceConfig {
+                starts: vec![num_k * 4, 0],
+                limits: vec![num_k * 9, num_i],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a2 = s.reshape(&a2, &[5, num_k, num_i])?;
+
+        let a3 = s.slice(
+            &message,
+            SliceConfig {
+                starts: vec![num_k * 9, 0],
+                limits: vec![num_k * 16, num_i],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a3 = s.reshape(&a3, &[7, num_k, num_i])?;
+
+        // ~+~+~+~
+
+        // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook
+
+        let linear_weight = s.constant_from(interaction.linear_weight.duplicate()?)?;
+
+        let b0 = s.slice(
+            &linear_weight,
+            SliceConfig {
+                starts: vec![0],
+                limits: vec![num_k * num_k],
+                strides: vec![1],
+            },
+        )?;
+        let b0 = s.reshape(&b0, &[num_k, num_k])?;
+
+        let b1 = s.slice(
+            &linear_weight,
+            SliceConfig {
+                starts: vec![num_k * num_k],
+                limits: vec![num_k * num_k * 2],
+                strides: vec![1],
+            },
+        )?;
+        let b1 = s.reshape(&b1, &[num_k, num_k])?;
+
+        let b2 = s.slice(
+            &linear_weight,
+            SliceConfig {
+                starts: vec![num_k * num_k * 2],
+                limits: vec![num_k * num_k * 3],
+                strides: vec![1],
+            },
+        )?;
+        let b2 = s.reshape(&b2, &[num_k, num_k])?;
+
+        let b3 = s.slice(
+            &linear_weight,
+            SliceConfig {
+                starts: vec![num_k * num_k * 3],
+                limits: vec![num_k * num_k * 4],
+                strides: vec![1],
+            },
+        )?;
+        let b3 = s.reshape(&b3, &[num_k, num_k])?;
+
+        // =-=-=-=-=-=-=
+
+        let a0 = s.scale_real(&a0, MAGIC_8838)?; // [1, num_k, num_i]
+        let a1 = s.scale_real(&a1, MAGIC_8838)?; // [3, num_k, num_i]
+        let a2 = s.scale_real(&a2, MAGIC_8838)?; // [5, num_k, num_i]
+        let a3 = s.scale_real(&a3, MAGIC_8838)?; // [7, num_k, num_i]
+
+        // =-=-=-=-=-=-=
+
+        // a is "lαc" [num_l, 128, num_i] (in COLMAJ) (num_l is 1, 3, 5, 7 for a0, ..., a3)
+        // b is "αβ" [128, 128]
+        // ```pseudo-pytorch-python
+        // x = tensordot(a0, b0, ([1], [0]), None, ) # As if "cαl,αβ->clβ" (in rowmaj)
+        // x = torch.permute(x, [0, 2, 1]) # As if "clβ->cβl" (in rowmaj)
+        // ```
+
+        // But I'm computing in colmaj!
+        let x0 = s.einsum(&[&b0, &a0], "Kk,mki->mKi")?; // [1, num_k, num_i]
+        let x1 = s.einsum(&[&b1, &a1], "Kk,mki->mKi")?; // [3, num_k, num_i]
+        let x2 = s.einsum(&[&b2, &a2], "Kk,mki->mKi")?; // [5, num_k, num_i]
+        let x3 = s.einsum(&[&b3, &a3], "Kk,mki->mKi")?; // [7, num_k, num_i]
+
+        // TODO: By the way, where is η?
+
+        let y = s.concatenate(&[&x0, &x1, &x2, &x3], 0)?;
+
+        let avg_num_neighbors = s.constant_from(interaction.avg_num_neighbors.duplicate()?)?;
+
+        s.div(&y, &avg_num_neighbors) // [16, num_k, num_i]
+    })?;
+
+    let message_ = e_message.tensor_read().as_tensor().unwrap();
+    println!("\x1b[90mSTART\x1b[39m");
+    for c in 0..16 {
+        for k in 0..num_k {
+            for i in 0..num_i {
+                let a: f64 = *message.get(&[c, k, i])?;
+                let b: f64 = *message_.get(&[c, k, i])?;
+                /*
+                if (a - b).abs() <= 1e-9 {
+                    print!("\x1b[32m+\x1b[39m");
+                } else {
+                    print!("\x1b[31mX\x1b[39m");
+                }
+                */
+                // if (a - b).abs() >= 1e-9 {
+                if a != b {
+                    println!("\x1b[31m{c}, {k}, {i}\x1b[39m");
+                }
+            }
+        }
+        // println!();
+    }
+    println!("\x1b[90mEND\x1b[39m");
+    exit(1);
 
     /*
     // Why not reshape!
