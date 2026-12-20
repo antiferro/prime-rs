@@ -1,3 +1,3 @@
 mace-torch
 safetensors
-torch
+torch<2.16 # It's a workaround. See the my comment on the bottom of converter.py.
