@@ -1,59 +1,63 @@
-MACE inference from scratch --- Can I build it?
+# MACE inference engine built on tenferro
 
-### Links
+I built a [MACE](https://github.com/ACEsuit/mace) from scratch.
 
-- <https://github.com/ACEsuit/mace>
-- "the 'Deep Dive' notebook" <https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU> (<https://github.com/imagdau/Tutorials>)
-- “the paper”: <https://proceedings.neurips.cc/paper_files/paper/2022/file/4a36c3c51af11ed9f34615b81edb5bbc-Paper-Conference.pdf> (arXiv version https://arxiv.org/abs/2206.07697)
-- <https://github.com/e3nn/e3nn>
+It is built on [tenferro](https://github.com/tensor4all/tenferro-rs), a Rust-native tensor library.
 
-### Models?
+> [!NOTE]
+> I’m actively working on this project.
+> It has rough edges and **a lot** of missing features.
+> **I don’t recommend using this for actual molecular study!**
 
-The official MACE implementation (PyTorch version) downloads a model from the MACE-MP repository.
+## Quickstart
 
-https://github.com/ACEsuit/mace-mp/releases/download/mace_mp_0/2023-12-10-mace-128-L0_energy_epoch-249.model
+### Step 1: Clone this repository
 
-I downloaded the file and it was a Zip file with `.model` filename extension.
-I uncompressed the `.model` file and there were: `data`, `data.pkl`, and `version`.
-`version` is a file just with text "3".
-`data.pkl` is presumably a PyTorch Pickle. Do I have to convert model files?
-`data` is a directory containing a collection of binary files named 0 to 68. The size ranges from 0 bytes to ~2 MB. What are they for?
-
-> MACE-MP-0 small (3,847,696 params)
-> https://github.com/ACEsuit/mace-foundations/releases#release-mace_mp_0
-
-### Inputs?
-
-An inference starts with an input.
-The input of MACE is a molecule, a crystal, or any atomic system, probably.
-
-With the ASE package, I can:
-
-```
-from ase import build
-
-atoms = build.molecule('H2O')
+```sh
+git clone https://github.com/krswm/prime
+cd prime
 ```
 
-There is no `ase.build` in Rust. Then?
+### Step 2: Download the pretrained model
 
-> ```
-> single_molecule = ase.io.read('data/solvent_rotated.xyz', index='0')
-> ```
->
-> <https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU>
+```sh
+curl -JL https://github.com/ACEsuit/mace-foundations/releases/download/mace_mp_0/2023-12-10-mace-128-L0_energy_epoch-249.model -o model.model
+```
 
-XYZ file?
+### Step 3: Convert the model to a Safetensors file
 
-<https://en.wikipedia.org/wiki/XYZ_file_format>
+The model is a Python pickle, which need to be converted to use in Rust.
 
-> There is no formal standard and several variations exist
-> <https://en.wikipedia.org/wiki/XYZ_file_format>
+```sh
+python3.14 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python converter.py model.model model.safetensors
+```
 
-At least it's a text file, I can write a parser from scratch!
+### Step 4: Build
 
-<https://github.com/imagdau/Tutorials/blob/main/data/solvent_rotated.xyz>
+```sh
+cargo build --release
+```
 
-Water?
+### Step 5: Run
 
-https://github.com/nutjunkie/IQmol/blob/master/share/fragments/Molecules/Water.xyz
+```sh
+cargo run --release water.xyz model.safetensors output.xyz
+```
+
+## Development
+
+This is a hobby project of mine I started from scratch.
+
+- 2026-11-04: I started working on this project.
+- 2026-12-20: The engine finally can work from start to end.
+
+I referred the source code of <https://github.com/ACEsuit/mace> to build this engine.
+I thank to the authors of MACE.
+
+I’m working on machine learning interatomic potential at university.
+I used generative AI to aid reading papers (<https://arxiv.org/abs/2205.06643>, etc.).
+
+I did _not_ use generative AI to write code for this project.
+_writing code for this project_ includes, but is not limited to: writing `src/*.rs`, `*.py`, `Cargo.toml`, `requirements.txt`, `water.xyz`, and `README.md`; searching and reading documentation of tenferro, Rust, MACE, ASE, Python, etc.; reading and debugging the original MACE implementation (mace-torch)

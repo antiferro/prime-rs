@@ -2001,3 +2001,10 @@ fn calculate_interaction(
 // - e3nn/e3nn/o3/_linear.py (o3.Linear)
 // - e3nn/e3nn/nn/_fc.py (self.conv_tp_weights & FullyConnectedNet & _Layer)
 // - e3nn/e3nn/math/_normalize_activation.py (normalize2mom)
+
+/*
+- <https://github.com/ACEsuit/mace>
+- "the 'Deep Dive' notebook" <https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU> (<https://github.com/imagdau/Tutorials>)
+- “the paper”: <https://proceedings.neurips.cc/paper_files/paper/2022/file/4a36c3c51af11ed9f34615b81edb5bbc-Paper-Conference.pdf> (arXiv version https://arxiv.org/abs/2206.07697)
+- <https://github.com/e3nn/e3nn>
+*/
