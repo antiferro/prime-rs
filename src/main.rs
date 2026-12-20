@@ -8,7 +8,6 @@ use std::path::Path;
 use std::process::exit;
 use std::sync::Arc;
 
-use antiferro_pretty::Pretty;
 use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::{EagerEinsumOps, EinsumOps};
@@ -63,9 +62,14 @@ fn main() {
     let input_path = Path::new(&args[2]);
     let output_path = Path::new(&args[3]);
 
-    if let Err(err) = run(model_path, input_path, output_path) {
-        eprintln!("Sorry, an error occured while running the model.");
-        eprintln!("{err:?}");
+    match run(model_path, input_path, output_path) {
+        Ok(_) => {
+            eprintln!("Output saved at {}.", output_path.to_string_lossy());
+        }
+        Err(err) => {
+            eprintln!("Sorry, an error occured while running the model.");
+            eprintln!("{err:?}");
+        }
     }
 }
 
@@ -703,12 +707,6 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         s.mul(&radial, &fcut)
     })?; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
 
-    println!("num_z: {}", model.num_z);
-    println!("num_k: {}", num_k);
-    println!("num_n: {}", num_n);
-    println!("num_i: {}", num_i); // Depends on .xyz.
-    println!("num_e: {}", num_e); // Depends on .xyz.
-
     // ---- Port 'Interaction' and 'Product' ----
     // Eq. (12) in the paper
 
@@ -1024,14 +1022,8 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         vec
     }; // TODO my code is not good. there should be a better way. I should learn Rust more
 
-    let e_node_feats_out =
+    let _e_node_feats_out =
         runtime.with_eager_session(&mut engine, |s| s.concatenate(&node_feats_list, 0))?;
-    println!("e_node_feats_out");
-    e_node_feats_out
-        .tensor_read()
-        .as_tensor()
-        .unwrap()
-        .print()?;
 
     let node_es_list = {
         let mut vec = Vec::new();
@@ -1091,7 +1083,6 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
 
     let inter_e =
         runtime.with_eager_session(&mut engine, |s| s.reduce_sum(&node_inter_es, None))?;
-    inter_e.tensor_read().as_tensor().unwrap().print()?;
     // OK!
 
     /*
@@ -1102,7 +1093,6 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
     */
 
     let total_energy = runtime.with_eager_session(&mut engine, |s| s.add(&e_e0, &inter_e))?;
-    total_energy.tensor_read().as_tensor().unwrap().print()?;
 
     /*
     let node_energy = node_e0.add(&node_inter_es, &mut engine)?; // [num_i]; E in the paper
@@ -1110,9 +1100,8 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
     node_energy.print()?;
     // ok
     */
-    let node_energy =
+    let _node_energy =
         runtime.with_eager_session(&mut engine, |s| s.add(&e_node_e0, &node_inter_es))?;
-    node_energy.tensor_read().as_tensor().unwrap().print()?;
 
     // Finally, energy is calculated again!
 
@@ -1133,13 +1122,10 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         runtime.with_eager_session(&mut engine, |s| s.backward(&inter_e))?;
 
         let grad = e_positions.grad(); // result
-        println!("{grad:?}");
 
         let grad = grad.unwrap(); // option
-        println!("{grad:?}");
 
         let grad = grad.unwrap(); // `GradientValue`
-        println!("{grad:?}");
 
         let forces = grad
             .tensor_read()
@@ -1147,7 +1133,6 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
             .as_tensor()
             .unwrap()
             .neg(&mut engine)?;
-        forces.print()?;
 
         let mut species_out = Vec::new();
         for atom in &molecule.atoms {
