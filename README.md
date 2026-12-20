@@ -1,6 +1,6 @@
 # MACE inference engine built on tenferro
 
-I built a [MACE](https://github.com/ACEsuit/mace) from scratch.
+I built a [MACE](https://github.com/ACEsuit/mace) inference engine from scratch.
 
 It is built on [tenferro](https://github.com/tensor4all/tenferro-rs), a Rust-native tensor library.
 
