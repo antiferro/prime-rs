@@ -1,7 +1,6 @@
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Lines, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Lines, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -59,14 +58,14 @@ fn read_molecule(lines: &mut Lines<BufReader<File>>) -> Result<Molecule, EofErro
 // ----
 
 pub enum Value {
-    String(String),
     Real(f64),
+    String(String), // Arrays are stored as `String`.
 }
 
 // Column major atom data
 pub enum Property<'a> {
-    S(&'a Vec<String>), // String
-    R(&'a Vec<f64>),    // Real
+    Real(&'a Vec<f64>),
+    String(&'a Vec<String>),
 }
 
 // I just noticed tenferro is v0.15! :D
@@ -74,21 +73,20 @@ pub enum Property<'a> {
 
 pub struct Molecule_<'a> {
     pub num_atoms: usize,
-    pub metadata: HashMap<String, Value>,
-    pub atomdata: HashMap<String, Property<'a>>,
+    pub key_value_pairs: HashMap<String, Value>,
+    pub atom_properties: HashMap<String, Property<'a>>,
 }
 
 impl<'a> Molecule_<'a> {
     pub fn write_to_file(&self, path: &Path) {
         let mut file = File::open(path).unwrap();
         // let mut writer = BufWriter::new(file);
-        self.write_to_buffer(&mut file);
+        self.write_to_buf(&mut file);
     }
 
-    fn write_to_buffer<T: Write>(&self, buffer: &mut T) {
-        // writeln!(buffer, "mace {}", 2.269).unwrap();
-        // todo!();
-        writeln!(buffer).unwrap();
+    fn write_to_buf<T: Write>(&self, buf: &mut T) {
+        writeln!(buf, "mace {}", 2.269).unwrap();
+        todo!();
     }
 
     fn is_valid(&self) -> bool {
@@ -100,40 +98,61 @@ impl<'a> Molecule_<'a> {
 mod tests {
     use super::*;
 
+    // Mock file
     struct Mock {
-        buffer: Vec<u8>,
+        buf: Vec<u8>,
     }
+    impl Mock {
+        fn new() -> Self {
+            Self { buf: Vec::new() }
+        }
 
-    impl std::io::Write for Mock {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.buffer.extend_from_slice(buf);
+        fn assert(&self, expected: &str) {
+            assert_eq!(self.buf, expected.as_bytes());
+        }
+    }
+    impl Write for Mock {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.buf.extend_from_slice(buf);
             Ok(buf.len())
         }
 
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
 
-    impl Mock {
-        fn new() -> Self {
-            Self { buffer: Vec::new() }
-        }
-    }
-
     #[test]
-    fn smoke() {
-        let num_atoms = 0;
-        let metadata = HashMap::new();
-        let atomdata = HashMap::new();
+    fn test() {
+        // Mockup water molecule
+        // The values are fictional!
+        let species = vec![String::from("H"), String::from("O"), String::from("H")];
+        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
+        let mace_forces = vec![1.0, 0.5, 0.0, 0.0, -1.0, 0.0, -1.0, 0.5, 0.0];
         let molecule = Molecule_ {
-            num_atoms,
-            metadata,
-            atomdata,
+            num_atoms: 3,
+            key_value_pairs: HashMap::from([
+                (String::from("MACE_energy"), Value::Real(-10.0)),
+                (String::from("pbc"), Value::String(String::from("F F F"))),
+            ]),
+            atom_properties: HashMap::from([
+                (String::from("species"), Property::String(&species)),
+                (String::from("pos"), Property::Real(&pos)),
+                (String::from("MACE_forces"), Property::Real(&mace_forces)),
+            ]),
         };
 
-        let mut buffer = Mock::new();
-        molecule.write_to_buffer(&mut buffer);
-        assert_eq!(buffer.buffer, b"\n");
+        let mut mock = Mock::new();
+        molecule.write_to_buf(&mut mock);
+        mock.assert(
+            "\
+            3\n\
+            Properties=species:S:1:pos:R:3:MACE_forces:R:3 MACE_energy=-10.000000000000000 pbc=\"F F F\"\n\
+            H       -0.80000000      -0.60000000       0.00000000       1.00000000       0.50000000       0.00000000\n\
+            O        0.00000000       0.00000000       0.00000000       0.00000000      -1.00000000       0.00000000\n\
+            H        0.80000000      -0.60000000       0.00000000      -1.00000000       0.50000000       0.00000000\n\
+            "
+            // 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678
+        );
     }
 }
