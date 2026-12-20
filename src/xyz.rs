@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Lines, Write};
+use std::io::{BufRead, BufReader, BufWriter, Lines, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -164,6 +164,8 @@ impl<'a> Molecule_<'a> {
 mod tests {
     use super::*;
 
+    use std::io;
+
     // Mock file
     struct Mock {
         buf: Vec<u8>,
@@ -174,7 +176,7 @@ mod tests {
         }
 
         fn assert(&self, expected: &str) {
-            assert_eq!(self.buf, expected.as_bytes());
+            assert_eq!(str::from_utf8(&self.buf).unwrap(), expected);
         }
     }
     impl Write for Mock {
