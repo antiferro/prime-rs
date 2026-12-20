@@ -93,7 +93,7 @@ impl<'a> Molecule_<'a> {
             }
         }
 
-        writeln!(buf, "{}", self.num_atoms);
+        writeln!(buf, "{}", self.num_atoms)?;
 
         let comment_line = {
             let mut comment_line_items = Vec::new();
@@ -101,7 +101,8 @@ impl<'a> Molecule_<'a> {
             let properties = {
                 let mut properties_items = Vec::new();
 
-                for (key, property) in &self.atom_properties {
+                // Need iter here for ordered result
+                for (key, property) in self.atom_properties.iter().rev() {
                     properties_items.push(key.clone());
 
                     match property {
@@ -124,7 +125,7 @@ impl<'a> Molecule_<'a> {
             };
             comment_line_items.push(properties);
 
-            for (key, value) in &self.key_value_pairs {
+            for (key, value) in self.key_value_pairs.iter() {
                 match value {
                     Value::String(string_value) => {
                         let escaped_value = if string_value.chars().any(|a| {
@@ -153,9 +154,15 @@ impl<'a> Molecule_<'a> {
 
             comment_line_items.join(" ")
         };
-        writeln!(buf, "{}", comment_line);
+        writeln!(buf, "{}", comment_line)?;
 
-        writeln!(buf, "foobar not written yet");
+        // now I know:
+        // BTreeMap sorts by the keys
+        // not the inserted order!
+        // that's why MACE_forces -> pos -> species (alphabetical)
+        // and MACE_energy -> pbc (alphabetical)
+
+        writeln!(buf, "foobar not written yet")?;
         Ok(())
     }
 }
