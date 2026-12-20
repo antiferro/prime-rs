@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Lines};
 use std::path::Path;
@@ -52,4 +53,36 @@ fn read_molecule(lines: &mut Lines<BufReader<File>>) -> Result<Molecule, EofErro
 
     let molecule = Molecule { comment, atoms };
     Ok(molecule)
+}
+
+// ----
+
+pub enum Value {
+    String(String),
+    Real(f64),
+}
+
+// Column major atom data
+pub enum Property<'a> {
+    S(&'a Vec<String>), // String
+    R(&'a Vec<f64>),    // Real
+}
+
+// I just noticed tenferro is v0.15! :D
+// TensorRandom! Fantastic, it'd be nice for my tenferro diffusion implementation.
+
+pub struct Molecule_<'a> {
+    pub num_atoms: usize,
+    pub metadata: HashMap<String, Value>,
+    pub atomdata: HashMap<String, Property<'a>>,
+}
+
+impl<'a> Molecule_<'a> {
+    pub fn write_to_file(&self, _path: &Path) {
+        todo!();
+    }
+
+    fn is_valid(&self) -> bool {
+        todo!();
+    }
 }
