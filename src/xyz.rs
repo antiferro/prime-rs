@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Lines, Write};
+use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -61,6 +60,7 @@ fn read_molecule(lines: &mut Lines<BufReader<File>>) -> Result<Molecule, EofErro
 // I referred this documentation for the Extended XYZ format:
 // https://www.ovito.org/docs/current/reference/file_formats/input/xyz.html#extended-xyz-format
 
+#[derive(Clone)]
 pub enum Value {
     Real(f64),
     String(String), // Arrays are stored as `String`.
@@ -87,7 +87,7 @@ impl<'a> Molecule_<'a> {
     }
 
     fn write_to_buf<T: Write>(&self, buf: &mut T) -> Result<(), Box<dyn Error>> {
-        for property in self.atom_properties {
+        for (_, property) in &self.atom_properties {
             match property {
                 Property::Real(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
                 Property::String(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
@@ -97,36 +97,36 @@ impl<'a> Molecule_<'a> {
         writeln!(buf, "{}", self.num_atoms)?;
 
         let comment_line = {
-            let mut comment_line_items = Vec::new();
-
             let properties = {
-                let mut properties_items = Vec::new();
+                let mut items = Vec::new();
 
-                // Need iter here for ordered result
-                for (key, property) in self.atom_properties.iter().rev() {
-                    properties_items.push(key.clone());
+                for (key, property) in self.atom_properties.iter() {
+                    items.push(key.clone());
 
                     match property {
                         Property::Real(colmaj) => {
-                            properties_items.push(String::from("R"));
+                            items.push(String::from("R"));
 
                             let num_columns = colmaj.len() / self.num_atoms;
-                            properties_items.push(format!("{}", num_columns));
+                            items.push(format!("{}", num_columns));
                         }
                         Property::String(colmaj) => {
-                            properties_items.push(String::from("S"));
+                            items.push(String::from("S"));
 
                             let num_columns = colmaj.len() / self.num_atoms;
-                            properties_items.push(format!("{}", num_columns));
+                            items.push(format!("{}", num_columns));
                         }
                     }
                 }
 
-                format!("Properties={}", properties_items.join(":"))
+                items.join(":")
             };
-            comment_line_items.push(properties);
 
-            for (key, value) in self.key_value_pairs.iter() {
+            let mut key_value_pairs = vec![(String::from("Properties"), Value::String(properties))];
+            key_value_pairs.extend(self.key_value_pairs.clone());
+
+            let mut comment_line_items = Vec::new();
+            for (key, value) in key_value_pairs {
                 match value {
                     Value::String(string_value) => {
                         let escaped_value = if string_value.chars().any(|a| {
@@ -152,16 +152,9 @@ impl<'a> Molecule_<'a> {
                     }
                 }
             }
-
             comment_line_items.join(" ")
         };
         writeln!(buf, "{}", comment_line)?;
-
-        // now I know:
-        // BTreeMap sorts by the keys
-        // not the inserted order!
-        // that's why MACE_forces -> pos -> species (alphabetical)
-        // and MACE_energy -> pbc (alphabetical)
 
         writeln!(buf, "foobar not written yet")?;
         Ok(())
