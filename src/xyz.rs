@@ -66,8 +66,8 @@ pub enum Value {
     String(String), // Arrays are stored as `String`.
 }
 
-// Column-major atom data
-// `num_atoms` and `Vec::len` implicitly suggest The numbers of rows.
+// Written in .xyz in row-major manner (left-to-right columns then top-to-bottom lines).
+// `num_atoms` and `Vec::len` implicitly suggest the numbers of columns.
 pub enum Property<'a> {
     Real(&'a Vec<f64>),
     String(&'a Vec<String>),
@@ -81,7 +81,7 @@ pub struct Molecule_<'a> {
 impl<'a> Molecule_<'a> {
     pub fn write_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         let mut file = File::open(path).unwrap();
-        self.write_to_buf(&mut file);
+        self.write_to_buf(&mut file)?;
         Ok(())
     }
 
@@ -92,7 +92,70 @@ impl<'a> Molecule_<'a> {
                 Property::String(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
             }
         }
-        todo!();
+
+        writeln!(buf, "{}", self.num_atoms);
+
+        let comment_line = {
+            let mut comment_line_items = Vec::new();
+
+            let properties = {
+                let mut properties_items = Vec::new();
+
+                for (key, property) in &self.atom_properties {
+                    properties_items.push(key.clone());
+
+                    match property {
+                        Property::Real(colmaj) => {
+                            properties_items.push(String::from("R"));
+
+                            let num_columns = colmaj.len() / self.num_atoms;
+                            properties_items.push(format!("{}", num_columns));
+                        }
+                        Property::String(colmaj) => {
+                            properties_items.push(String::from("S"));
+
+                            let num_columns = colmaj.len() / self.num_atoms;
+                            properties_items.push(format!("{}", num_columns));
+                        }
+                    }
+                }
+
+                format!("Properties={}", properties_items.join(":"))
+            };
+            comment_line_items.push(properties);
+
+            for (key, value) in &self.key_value_pairs {
+                match value {
+                    Value::String(string_value) => {
+                        let escaped_value = if string_value.chars().any(|a| {
+                            a.is_whitespace()
+                                || ['=', '"', ',', '[', ']', '{', '}', '\\'].contains(&a)
+                        }) {
+                            let backslashed_value: String = string_value
+                                .chars()
+                                .map(|a| match a {
+                                    '\\' => String::from("\\\\"),
+                                    '\"' => String::from("\\\""),
+                                    a => String::from(a),
+                                })
+                                .collect();
+                            format!("\"{backslashed_value}\"")
+                        } else {
+                            string_value.clone()
+                        };
+                        comment_line_items.push(format!("{key}={escaped_value}"));
+                    }
+                    Value::Real(real_value) => {
+                        comment_line_items.push(format!("{key}={real_value:.15}"));
+                    }
+                }
+            }
+
+            comment_line_items.join(" ")
+        };
+        writeln!(buf, "{}", comment_line);
+
+        writeln!(buf, "foobar not written yet");
         Ok(())
     }
 }
