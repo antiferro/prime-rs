@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufRead, BufReader, LineWriter, Lines, Write};
+use std::io::{BufRead, BufReader, BufWriter, Lines, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -81,12 +81,12 @@ pub struct Molecule_<'a> {
 impl<'a> Molecule_<'a> {
     pub fn write_to_file(&self, path: &Path) {
         let file = File::open(path).unwrap();
-        let mut writer = LineWriter::new(file);
-        self.write_to_buffer(&mut writer);
+        // let mut writer = BufWriter::new(file);
+        self.write_to_buffer(&mut file);
     }
 
-    fn write_to_buffer<T: Write>(&self, buffer: &mut LineWriter<T>) {
-        writeln!(buffer, "mace {}", 2.269).unwrap();
+    fn write_to_buffer<T: std::fmt::Write>(&self, buffer: T) {
+        // writeln!(buffer, "mace {}", 2.269).unwrap();
         todo!();
     }
 
