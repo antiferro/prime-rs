@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Lines, Write};
 use std::path::Path;
+use std::error::Error;
 
 #[derive(Clone, Debug)]
 pub struct Atom {
@@ -57,39 +58,40 @@ fn read_molecule(lines: &mut Lines<BufReader<File>>) -> Result<Molecule, EofErro
 
 // ----
 
+// I referred this documentation for the Extended XYZ format:
+// https://www.ovito.org/docs/current/reference/file_formats/input/xyz.html#extended-xyz-format
+
 pub enum Value {
     Real(f64),
     String(String), // Arrays are stored as `String`.
 }
 
-// Column major atom data
+// Column-major atom data
+// `num_atoms` and `Vec::len` implicitly suggest The numbers of rows.
 pub enum Property<'a> {
     Real(&'a Vec<f64>),
     String(&'a Vec<String>),
 }
-
-// I just noticed tenferro is v0.15! :D
-// TensorRandom! Fantastic, it'd be nice for my tenferro diffusion implementation.
 
 pub struct Molecule_<'a> {
     pub num_atoms: usize,
     pub key_value_pairs: HashMap<String, Value>,
     pub atom_properties: HashMap<String, Property<'a>>,
 }
-
 impl<'a> Molecule_<'a> {
-    pub fn write_to_file(&self, path: &Path) {
+    pub fn write_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         let mut file = File::open(path).unwrap();
-        // let mut writer = BufWriter::new(file);
         self.write_to_buf(&mut file);
     }
 
-    fn write_to_buf<T: Write>(&self, buf: &mut T) {
-        writeln!(buf, "mace {}", 2.269).unwrap();
-        todo!();
-    }
-
-    fn is_valid(&self) -> bool {
+    fn write_to_buf<T: Write>(&self, buf: &mut T) -> Result<(), Box<dyn Error>> {
+        for property in self.atom_properties {
+            match property {
+                case Real(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
+                case String(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
+            }
+            assert_eq!(property);
+        }
         todo!();
     }
 }
