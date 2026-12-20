@@ -81,7 +81,7 @@ pub struct Molecule_<'a> {
 }
 impl<'a> Molecule_<'a> {
     pub fn write_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
-        let mut file = File::open(path).unwrap();
+        let mut file = File::create(path)?;
         self.write_to_buf(&mut file)?;
         Ok(())
     }

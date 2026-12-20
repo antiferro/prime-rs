@@ -4,6 +4,7 @@ mod xyz;
 use std::collections::HashMap;
 use std::error::Error;
 use std::iter::zip;
+use std::path::Path;
 use std::process::exit;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor
 use tenferro_tensor::DType;
 
 use loader::{Interaction, Model, Product};
-use xyz::read_xyz_file;
+use xyz::{Molecule_, Property, Value, read_xyz_file};
 
 // These magic numbers are obtained by putting `self._compiled_main.code` in e3nn's source code
 // with mace-mp-0a-small.model as the model.
@@ -1122,7 +1123,36 @@ fn main() -> Result<(), Box<dyn Error>> {
             .neg(&mut engine)?;
         forces.print()?;
 
-        // Finally! I obtain force vectors!
+        let mut species_out = Vec::new();
+        for atom in &molecule.atoms {
+            species_out.push(atom.element.clone());
+        }
+
+        let mut pos_out = Vec::new();
+        for atom in &molecule.atoms {
+            pos_out.push(atom.x);
+            pos_out.push(atom.y);
+            pos_out.push(atom.z);
+        }
+
+        let energy_out = total_energy.tensor_read().as_tensor().unwrap().get(&[])?;
+        let (_, forces_out) = forces.into_vec_col_major()?;
+
+        let molecule = Molecule_ {
+            num_atoms: num_i,
+            key_value_pairs: vec![
+                (String::from("MACE_energy"), Value::Real(*energy_out)),
+                (String::from("pbc"), Value::String(String::from("F F F"))),
+            ],
+            atom_properties: vec![
+                (String::from("species"), Property::String(&species_out)),
+                (String::from("pos"), Property::Real(&pos_out)),
+                (String::from("MACE_forces"), Property::Real(&forces_out)),
+            ],
+        };
+        molecule.write_to_file(Path::new(&args[3]))?;
+
+        // Implementation done!!! :D
 
         // This is the first time I use tenferro AD.
         //
