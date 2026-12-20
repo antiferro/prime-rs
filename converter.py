@@ -47,7 +47,10 @@ def _main() -> None:
     # and use torch.serialization.safe_globals.
     # That's TODO for future me!
 
-    safe_globals = []
+    safe_globals = [
+    ]
+    sgs = []
+
     while True:
         try:
             with torch.serialization.safe_globals(safe_globals):
@@ -56,11 +59,22 @@ def _main() -> None:
             r = str(e)
             x = re.search(r"GLOBAL ([A-Za-z0-9._]*)", r)
             print(f"\x1b[33m{x[1]}\x1b[39m")
+            sgs.append(x[1])
             eval(f"safe_globals.append({x[1]})") # eval is evil!
         else:
             break
 
-    print(safe_globals)
+    print(f"\x1b[33m{len(safe_globals)}\x1b[39m")
+
+    for sg in sorted(sgs):
+        print(f"\x1b[32m{sg}\x1b[39m");
+
+    print(dir(mace.modules.blocks))
+
+    for sg in sorted(torch.serialization.get_unsafe_globals_in_checkpoint(args.in_path)):
+        print(f"\x1b[32m{sg}\x1b[39m");
+    # same
+
 
     # TODO: Should I load scalars like r_max as tenferro or f64?
     """
