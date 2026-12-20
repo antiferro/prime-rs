@@ -68,6 +68,7 @@ pub enum Value {
 
 // Written in .xyz in row-major manner (left-to-right columns then top-to-bottom lines).
 // `num_atoms` and `Vec::len` implicitly suggest the numbers of columns.
+// Integer and logical are not supported.
 pub enum Property<'a> {
     Real(&'a Vec<f64>),
     String(&'a Vec<String>),
@@ -75,8 +76,8 @@ pub enum Property<'a> {
 
 pub struct Molecule_<'a> {
     pub num_atoms: usize,
-    pub key_value_pairs: BTreeMap<String, Value>,
-    pub atom_properties: BTreeMap<String, Property<'a>>,
+    pub key_value_pairs: Vec<(String, Value)>,
+    pub atom_properties: Vec<(String, Property<'a>)>,
 }
 impl<'a> Molecule_<'a> {
     pub fn write_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
@@ -86,7 +87,7 @@ impl<'a> Molecule_<'a> {
     }
 
     fn write_to_buf<T: Write>(&self, buf: &mut T) -> Result<(), Box<dyn Error>> {
-        for property in self.atom_properties.values() {
+        for property in self.atom_properties {
             match property {
                 Property::Real(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
                 Property::String(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
@@ -206,15 +207,15 @@ mod tests {
         let mace_forces = vec![1.0, 0.5, 0.0, 0.0, -1.0, 0.0, -1.0, 0.5, 0.0];
         let molecule = Molecule_ {
             num_atoms: 3,
-            key_value_pairs: BTreeMap::from([
+            key_value_pairs: vec![
                 (String::from("MACE_energy"), Value::Real(-10.0)),
                 (String::from("pbc"), Value::String(String::from("F F F"))),
-            ]),
-            atom_properties: BTreeMap::from([
+            ],
+            atom_properties: vec![
                 (String::from("species"), Property::String(&species)),
                 (String::from("pos"), Property::Real(&pos)),
                 (String::from("MACE_forces"), Property::Real(&mace_forces)),
-            ]),
+            ],
         };
 
         let mut mock = Mock::new();
