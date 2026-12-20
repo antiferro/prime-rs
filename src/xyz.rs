@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::error::Error;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Lines, Write};
 use std::path::Path;
-use std::error::Error;
 
 #[derive(Clone, Debug)]
 pub struct Atom {
@@ -75,24 +75,25 @@ pub enum Property<'a> {
 
 pub struct Molecule_<'a> {
     pub num_atoms: usize,
-    pub key_value_pairs: HashMap<String, Value>,
-    pub atom_properties: HashMap<String, Property<'a>>,
+    pub key_value_pairs: BTreeMap<String, Value>,
+    pub atom_properties: BTreeMap<String, Property<'a>>,
 }
 impl<'a> Molecule_<'a> {
     pub fn write_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         let mut file = File::open(path).unwrap();
         self.write_to_buf(&mut file);
+        Ok(())
     }
 
     fn write_to_buf<T: Write>(&self, buf: &mut T) -> Result<(), Box<dyn Error>> {
-        for property in self.atom_properties {
+        for property in self.atom_properties.values() {
             match property {
-                case Real(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
-                case String(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
+                Property::Real(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
+                Property::String(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
             }
-            assert_eq!(property);
         }
         todo!();
+        Ok(())
     }
 }
 
@@ -133,11 +134,11 @@ mod tests {
         let mace_forces = vec![1.0, 0.5, 0.0, 0.0, -1.0, 0.0, -1.0, 0.5, 0.0];
         let molecule = Molecule_ {
             num_atoms: 3,
-            key_value_pairs: HashMap::from([
+            key_value_pairs: BTreeMap::from([
                 (String::from("MACE_energy"), Value::Real(-10.0)),
                 (String::from("pbc"), Value::String(String::from("F F F"))),
             ]),
-            atom_properties: HashMap::from([
+            atom_properties: BTreeMap::from([
                 (String::from("species"), Property::String(&species)),
                 (String::from("pos"), Property::Real(&pos)),
                 (String::from("MACE_forces"), Property::Real(&mace_forces)),
@@ -145,7 +146,7 @@ mod tests {
         };
 
         let mut mock = Mock::new();
-        molecule.write_to_buf(&mut mock);
+        molecule.write_to_buf(&mut mock).unwrap();
         mock.assert(
             "\
             3\n\
