@@ -156,7 +156,31 @@ impl<'a> Molecule_<'a> {
         };
         writeln!(buf, "{}", comment_line)?;
 
-        writeln!(buf, "foobar not written yet")?;
+        for i in 0..self.num_atoms {
+            let line = {
+                let mut items = Vec::new();
+
+                for (_, property) in &self.atom_properties {
+                    match property {
+                        Property::String(colmaj) => {
+                            let num_columns = colmaj.len() / self.num_atoms;
+                            for j in 0..num_columns {
+                                items.push(format!("{:2}", colmaj[num_columns * i + j]));
+                            }
+                        }
+                        Property::Real(colmaj) => {
+                            let num_columns = colmaj.len() / self.num_atoms;
+                            for j in 0..num_columns {
+                                items.push(format!("{:16.8}", colmaj[num_columns * i + j]));
+                            }
+                        }
+                    }
+                }
+
+                items.join(" ")
+            };
+            writeln!(buf, "{line}")?;
+        }
         Ok(())
     }
 }
