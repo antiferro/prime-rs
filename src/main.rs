@@ -38,17 +38,43 @@ const MAGIC_2500: f64 = 2.5e-1;
 // and I'm not sure what's perticularly special with this number... [TODO]
 const MAGIC_1679: f64 = 1.679_176_792_398_941_8;
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() {
     let args: Vec<String> = std::env::args().collect();
 
-    let configs_path = &args[1]; // .xyz
-    let model_path = &args[2]; // .safetensors (use converter.py to convert a .model!)
+    if args.len() != 4 {
+        eprintln!("MACE inference engine built on tenferro");
+        eprintln!();
+        eprintln!("Usage: cargo run --release -- <MODEL> <INPUT> <OUTPUT>");
+        eprintln!();
+        eprintln!("  <MODEL>");
+        eprintln!("    Path to the MACE model file in the Safetensors format.");
+        eprintln!("    Please use converter.py to convert .model to .safetensors.");
+        eprintln!();
+        eprintln!("  <INPUT>");
+        eprintln!("    Path to the input molecule configulation file in the XYZ format.");
+        eprintln!();
+        eprintln!("  <OUTPUT>");
+        eprintln!("    Path to the output molecule configulation file in the XYZ format.");
 
+        exit(1);
+    }
+
+    let model_path = Path::new(&args[1]);
+    let input_path = Path::new(&args[2]);
+    let output_path = Path::new(&args[3]);
+
+    if let Err(err) = run(model_path, input_path, output_path) {
+        eprintln!("Sorry, an error occured while running the model.");
+        eprintln!("{err:?}");
+    }
+}
+
+fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), Box<dyn Error>> {
     // .xyz may contains multiple molecules.
     // The original mace code seems to calculate them in parallel.
     // For now, my engine only calculates the first molecule
     let molecule = {
-        let molecules = read_xyz_file(&configs_path);
+        let molecules = read_xyz_file(&input_path);
         molecules[0].clone()
     };
 
@@ -1150,7 +1176,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 (String::from("MACE_forces"), Property::Real(&forces_out)),
             ],
         };
-        molecule.write_to_file(Path::new(&args[3]))?;
+        molecule.write_to_file(output_path)?;
 
         // Implementation done!!! :D
 
