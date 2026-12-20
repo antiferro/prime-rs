@@ -80,14 +80,15 @@ pub struct Molecule_<'a> {
 
 impl<'a> Molecule_<'a> {
     pub fn write_to_file(&self, path: &Path) {
-        let file = File::open(path).unwrap();
+        let mut file = File::open(path).unwrap();
         // let mut writer = BufWriter::new(file);
         self.write_to_buffer(&mut file);
     }
 
-    fn write_to_buffer<T: std::fmt::Write>(&self, buffer: T) {
+    fn write_to_buffer<T: Write>(&self, buffer: &mut T) {
         // writeln!(buffer, "mace {}", 2.269).unwrap();
-        todo!();
+        // todo!();
+        writeln!(buffer).unwrap();
     }
 
     fn is_valid(&self) -> bool {
@@ -98,6 +99,27 @@ impl<'a> Molecule_<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Mock {
+        buffer: Vec<u8>,
+    }
+
+    impl std::io::Write for Mock {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.buffer.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Mock {
+        fn new() -> Self {
+            Self { buffer: Vec::new() }
+        }
+    }
 
     #[test]
     fn smoke() {
@@ -110,8 +132,8 @@ mod tests {
             atomdata,
         };
 
-        let mut buffer = String::new();
-        let mut writer = LineWriter::new(&mut buffer); // String is implemented for not std::io::Write but std::fmt::Write.
-        molecule.write_to_buffer(&mut writer);
+        let mut buffer = Mock::new();
+        molecule.write_to_buffer(&mut buffer);
+        assert_eq!(buffer.buffer, b"\n");
     }
 }
