@@ -321,6 +321,20 @@ mod tests {
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
         Molecule_ {
             num_atoms: 3,
+            key_value_pairs: vec![(String::from("pbc"), Value::String(String::from("F F F")))],
+            atom_properties: vec![
+                (String::from("species"), Property::String(species)),
+                (String::from("pos"), Property::Real(pos)),
+            ],
+        }
+    }
+
+    fn get_water_molecule_without_pbc() -> Molecule_ {
+        // The values are fictional.
+        let species = vec![String::from("H"), String::from("O"), String::from("H")];
+        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
+        Molecule_ {
+            num_atoms: 3,
             key_value_pairs: Vec::new(),
             atom_properties: vec![
                 (String::from("species"), Property::String(species)),
@@ -329,7 +343,7 @@ mod tests {
         }
     }
 
-    fn get_water_molecule_swapped_properties() -> Molecule_ {
+    fn get_water_molecule_with_swapped_properties() -> Molecule_ {
         // The values are fictional.
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
@@ -343,7 +357,7 @@ mod tests {
         }
     }
 
-    fn get_water_molecule_mace_results() -> Molecule_ {
+    fn get_water_molecule_with_mace_results() -> Molecule_ {
         // The values are fictional.
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
@@ -363,11 +377,11 @@ mod tests {
     }
 
     #[test]
-    fn test_from_buf_extended_xyz() {
+    fn test_from_buf_with_extended_xyz() {
         let mut mock = ReadMock::new(
             "\
             3\n\
-            Properties=species:S:1:pos:R:3\n\
+            Properties=species:S:1:pos:R:3 pbc=\"F F F\"\n\
             H       -0.80000000      -0.60000000       0.00000000\n\
             O        0.00000000       0.00000000       0.00000000\n\
             H        0.80000000      -0.60000000       0.00000000\n\
@@ -381,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn test_from_buf_non_extended_xyz() {
+    fn test_from_buf_with_non_extended_xyz() {
         let mut mock = ReadMock::new(
             "\
             3\n\
@@ -394,17 +408,17 @@ mod tests {
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
         assert_eq!(
             Molecule_::from_buf(&mut mock).unwrap(),
-            get_water_molecule()
+            get_water_molecule_without_pbc()
         );
     }
 
     #[test]
-    fn test_from_buf_whitespace() {
+    fn test_from_buf_with_whitespace_variations() {
         // Each line is enclosed by space characters ('\x20' == ' ').
         let mut mock = ReadMock::new(
             "\
             \x203\n \
-            \x20Properties=species:S:1:pos:R:3\n \
+            \x20Properties=species:S:1:pos:R:3 pbc=\"F F F\" \n\
             \x20H -0.80000000 -0.60000000  0.00000000\n \
             \x20O  0.00000000  0.00000000  0.00000000\n \
             \x20H  0.80000000 -0.60000000  0.00000000\n \
@@ -417,12 +431,12 @@ mod tests {
     }
 
     #[test]
-    fn test_from_buf_real_format() {
+    fn test_from_buf_with_real_format_variations() {
         // Scientific notation, number of digits, and sign
         let mut mock = ReadMock::new(
             "\
             3\n\
-            Properties=species:S:1:pos:R:3\n\
+            Properties=species:S:1:pos:R:3 pbc=\"F F F\"\n\
             H       -8.00000e-1      -6.00000e-1       0.000000e0\n\
             O        0                0.0              0.00000000\n\
             H       +0.80000000      -0.60000000      +0.00000000\n\
@@ -436,11 +450,11 @@ mod tests {
     }
 
     #[test]
-    fn test_from_buf_swapped_properties() {
+    fn test_from_buf_with_swapped_properties() {
         let mut mock = ReadMock::new(
             "\
             3\n\
-            Properties=pos:R:3:species:S:1\n\
+            Properties=pos:R:3:species:S:1 pbc=\"F F F\"\n\
                  -0.80000000      -0.60000000       0.00000000 H \n\
                   0.00000000       0.00000000       0.00000000 O \n\
                   0.80000000      -0.60000000       0.00000000 H \n\
@@ -449,14 +463,16 @@ mod tests {
         //  1234567.12345678 1234567.12345678 1234567.12345678 Xx
         assert_eq!(
             Molecule_::from_buf(&mut mock).unwrap(),
-            get_water_molecule_swapped_properties()
+            get_water_molecule_with_swapped_properties()
         );
     }
 
     #[test]
     fn test_to_buf() {
         let mut mock = WriteMock::new();
-        get_water_molecule_mace_results().to_buf(&mut mock).unwrap();
+        get_water_molecule_with_mace_results()
+            .to_buf(&mut mock)
+            .unwrap();
         mock.assert(
             "\
             3\n\
