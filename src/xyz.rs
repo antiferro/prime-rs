@@ -361,18 +361,54 @@ mod tests {
     }
 
     #[test]
-    fn test_from_buf_format_variations() {
+    fn test_from_buf_whitespace() {
         // Each line is enclosed by space characters ('\x20' == ' ').
         let mut mock = ReadMock::new(
             "\
-            \x203 \n\
-            \x20Properties=species:S:1:pos:R:3 \n\
-            \x20H -0.8 -0.6 0 \n\
-            \x20O 0 0 0 \n\
-            \x20H 0.8 -0.6 0 \n\
+            \x203\n \
+            \x20Properties=species:S:1:pos:R:3\n \
+            \x20H -0.80000000 -0.60000000  0.00000000\n \
+            \x20O  0.00000000  0.00000000  0.00000000\n \
+            \x20H  0.80000000 -0.60000000  0.00000000\n \
+            ",
+        );
+        assert_eq!(
+            Molecule_::from_buf(&mut mock).unwrap(),
+            get_water_molecule()
+        );
+    }
+
+    #[test]
+    fn test_from_buf_real_format() {
+        // Scientific notation, number of digits, and sign
+        let mut mock = ReadMock::new(
+            "\
+            3\n\
+            Properties=species:S:1:pos:R:3\n\
+            H       -8.00000e-1      -6.00000e-1       0.000000e0\n\
+            O        0                0.0              0.00000000\n\
+            H       +0.80000000      -0.60000000      +0.00000000\n\
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
+        assert_eq!(
+            Molecule_::from_buf(&mut mock).unwrap(),
+            get_water_molecule()
+        );
+    }
+
+    #[test]
+    fn test_from_buf_properties_order() {
+        let mut mock = ReadMock::new(
+            "\
+            3\n\
+            Properties=pos:R:3:species:S:1\n\
+                 -0.80000000      -0.60000000       0.00000000 H \n\
+                  0.00000000       0.00000000       0.00000000 O \n\
+                  0.80000000      -0.60000000       0.00000000 H \n\
+            ",
+        );
+        //  1234567.12345678 1234567.12345678 1234567.12345678 Xx
         assert_eq!(
             Molecule_::from_buf(&mut mock).unwrap(),
             get_water_molecule()
