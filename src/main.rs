@@ -1166,7 +1166,7 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
                 (String::from("MACE_forces"), Property::Real(&forces_out)),
             ],
         };
-        molecule.write_to_file(output_path)?;
+        molecule.to_file(output_path)?;
 
         // Implementation done!!! :D
 

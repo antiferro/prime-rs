@@ -82,11 +82,53 @@ pub struct Molecule_<'a> {
     pub atom_properties: Vec<(String, Property<'a>)>,
 }
 impl<'a> Molecule_<'a> {
-    fn from_buf<T: Read>(_buf: &mut T) -> Result<Self, Box<dyn Error>> {
-        todo!();
+    pub fn from_file(&self, path: &Path) -> Result<Self, Box<dyn Error>> {
+        let mut file = File::open(path)?;
+        Self::from_buf(&mut file)
     }
 
-    pub fn write_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
+    fn from_buf<T: Read>(buf: &mut T) -> Result<Self, Box<dyn Error>> {
+        let reader = BufReader::new(buf);
+        let mut lines = reader.lines();
+
+        let num_atoms: usize = lines.next().unwrap().unwrap().parse().unwrap();
+
+        let _comment_line = lines.next().unwrap().unwrap();
+        let key_value_pairs = Vec::new();
+
+        let mut species_vec = Vec::new();
+        let mut pos_vec = Vec::new();
+
+        for _ in 0..num_atoms {
+            let line = lines.next().unwrap().unwrap();
+            line.strip_prefix(char::is_whitespace);
+            line.strip_suffix(char::is_whitespace);
+            let mut split = line.split_whitespace();
+
+            let species = split.next().unwrap().to_string();
+            let pos_x = split.next().unwrap().parse().unwrap();
+            let pos_y = split.next().unwrap().parse().unwrap();
+            let pos_z = split.next().unwrap().parse().unwrap();
+
+            species_vec.push(species);
+            pos_vec.push(pos_x);
+            pos_vec.push(pos_y);
+            pos_vec.push(pos_z);
+        }
+
+        let atom_properties = vec![
+            (String::from("species"), Property::String(&species_vec)),
+            (String::from("pos"), Property::String(&pos_vec)),
+        ];
+
+        Ok(Self {
+            num_atoms,
+            key_value_pairs,
+            atom_properties,
+        })
+    }
+
+    pub fn to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         let mut file = File::create(path)?;
         self.to_buf(&mut file)?;
         Ok(())
@@ -261,7 +303,7 @@ mod tests {
                 (String::from("species"), Property::String(&species)),
                 (String::from("pos"), Property::Real(&pos)),
             ],
-        }
+        };
 
         let mut mock = ReadMock::new(
             "\
