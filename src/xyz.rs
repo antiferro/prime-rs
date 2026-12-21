@@ -316,7 +316,6 @@ mod tests {
     }
 
     fn get_water_molecule() -> Molecule_ {
-        // Mockup water molecule
         // The values are fictional.
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
@@ -330,8 +329,21 @@ mod tests {
         }
     }
 
-    fn get_water_molecule_with_mace_results() -> Molecule_ {
-        // Mockup water molecule
+    fn get_water_molecule_swapped_properties() -> Molecule_ {
+        // The values are fictional.
+        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
+        let species = vec![String::from("H"), String::from("O"), String::from("H")];
+        Molecule_ {
+            num_atoms: 3,
+            key_value_pairs: Vec::new(),
+            atom_properties: vec![
+                (String::from("pos"), Property::Real(pos)),
+                (String::from("species"), Property::String(species)),
+            ],
+        }
+    }
+
+    fn get_water_molecule_mace_results() -> Molecule_ {
         // The values are fictional.
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
@@ -424,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn test_from_buf_properties_order() {
+    fn test_from_buf_swapped_properties() {
         let mut mock = ReadMock::new(
             "\
             3\n\
@@ -437,16 +449,14 @@ mod tests {
         //  1234567.12345678 1234567.12345678 1234567.12345678 Xx
         assert_eq!(
             Molecule_::from_buf(&mut mock).unwrap(),
-            get_water_molecule()
+            get_water_molecule_swapped_properties()
         );
     }
 
     #[test]
     fn test_to_buf() {
         let mut mock = WriteMock::new();
-        get_water_molecule_with_mace_results()
-            .to_buf(&mut mock)
-            .unwrap();
+        get_water_molecule_mace_results().to_buf(&mut mock).unwrap();
         mock.assert(
             "\
             3\n\
