@@ -100,86 +100,97 @@ impl Molecule_ {
         // );
 
         let e = lines.next().unwrap().unwrap();
-        let e = e.trim();
         // rust needs `[` inside `[]` to be escaped. Javascript does not.
-        let d =
-            regex!(r#"("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)=("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)"#)
-                .captures_iter(e);
-
-        // for (const match of matches) {
-        //   const key = match[1];
-        //   let value = match[2];
-        //
-        //   if (value.startsWith('"')) {
-        //     value = value.slice(1, -1); // Remove the double quote delimiters.
-        //     value = value.replaceAll(/\\(.)/g, "$1"); // De-escape characters.
-        //   }
-        //
-        //   metadata[key] = value;
-        // }
-
-        let mut key_value_pairs = Vec::new();
-        for m in d {
-            let key = String::from(m.get(1).unwrap().as_str());
-            let mut value = String::from(m.get(2).unwrap().as_str());
-
-            if value.starts_with('"') {
-                let g = &value[1..(value.len() - 1)]; // Remove the double quote delimiters.
-                value = String::from(regex!(r"\\(.)").replace_all(g, "$1")); // De-escape characters.
-            }
-
-            key_value_pairs.push((key, Value::String(value)));
-        }
 
         let mut key_value_pairs_ = Vec::new();
         let mut a: Option<Vec<(String, usize, Property)>> = None;
-        for (key, value) in &key_value_pairs {
-            if key == &String::from("Properties") {
-                let mut properties = Vec::new();
 
-                let Value::String(q) = value else { panic!() };
+        if regex!(r#"^(?:\s*(?:"(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)=(?:"(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)\s*)*$"#).is_match(&e) {
+            // extexyz
 
-                let splits: Vec<_> = q.split(':').collect();
+            let d =
+                regex!(r#"("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)=("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)\s*"#)
+                    .captures_iter(&e);
 
-                /*
-                const properties = [];
-                let i = 0;
-                while (i < splits.length) {
-                  const name = splits[i++];
-                  const type = splits[i++];
-                  const numColumns = Number(splits[i++]);
+            // for (const match of matches) {
+            //   const key = match[1];
+            //   let value = match[2];
+            //
+            //   if (value.startsWith('"')) {
+            //     value = value.slice(1, -1); // Remove the double quote delimiters.
+            //     value = value.replaceAll(/\\(.)/g, "$1"); // De-escape characters.
+            //   }
+            //
+            //   metadata[key] = value;
+            // }
 
-                  if (!(Number.isInteger(numColumns) && numColumns >= 0)) {
-                    throw new XyzReaderError("invalid numColumns");
-                  }
+            let mut key_value_pairs = Vec::new();
+            for m in d {
+                let key = String::from(m.get(1).unwrap().as_str());
+                let mut value = String::from(m.get(2).unwrap().as_str());
 
-                  const property = { name, type, numColumns };
-                  properties.push(property);
-                }
-                return properties;
-                */
-
-                let mut i = 0;
-                while (i < splits.len()) {
-                    let name = String::from(splits[i]);
-                    i += 1;
-                    let typez = splits[i];
-                    i += 1;
-                    let num_columns: usize = splits[i].parse().unwrap();
-                    i += 1;
-
-                    let mut property = match typez {
-                        "R" => Property::Real(Vec::new()),
-                        "S" => Property::String(Vec::new()),
-                        _ => panic!(),
-                    };
-                    properties.push((name, num_columns, property));
+                if value.starts_with('"') {
+                    let g = &value[1..(value.len() - 1)]; // Remove the double quote delimiters.
+                    value = String::from(regex!(r"\\(.)").replace_all(g, "$1")); // De-escape characters.
                 }
 
-                a = Some(properties);
-            } else {
-                key_value_pairs_.push((key.clone(), value.clone()));
+                key_value_pairs.push((key, Value::String(value)));
             }
+
+            for (key, value) in &key_value_pairs {
+                if key == &String::from("Properties") {
+                    let mut properties = Vec::new();
+
+                    let Value::String(q) = value else { panic!() };
+
+                    let splits: Vec<_> = q.split(':').collect();
+
+                    /*
+                    const properties = [];
+                    let i = 0;
+                    while (i < splits.length) {
+                      const name = splits[i++];
+                      const type = splits[i++];
+                      const numColumns = Number(splits[i++]);
+
+                      if (!(Number.isInteger(numColumns) && numColumns >= 0)) {
+                        throw new XyzReaderError("invalid numColumns");
+                      }
+
+                      const property = { name, type, numColumns };
+                      properties.push(property);
+                    }
+                    return properties;
+                    */
+
+                    let mut i = 0;
+                    while (i < splits.len()) {
+                        let name = String::from(splits[i]);
+                        i += 1;
+                        let typez = splits[i];
+                        i += 1;
+                        let num_columns: usize = splits[i].parse().unwrap();
+                        i += 1;
+
+                        let mut property = match typez {
+                            "R" => Property::Real(Vec::new()),
+                            "S" => Property::String(Vec::new()),
+                            _ => panic!(),
+                        };
+                        properties.push((name, num_columns, property));
+                    }
+
+                    a = Some(properties);
+                } else {
+                    key_value_pairs_.push((key.clone(), value.clone()));
+                }
+            }
+        } else {
+            // xyz
+            key_value_pairs_.push(
+                (String::from("comment"), Value::String(String::from(e))),
+            );
+            a = None;
         }
 
         // println!("\x1b[92m{d:?}\x1b[39m");
