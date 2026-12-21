@@ -84,7 +84,7 @@ pub struct Molecule_ {
     pub atom_properties: Vec<(String, Property)>,
 }
 impl Molecule_ {
-    pub fn from_file(&self, path: &Path) -> Result<Self, Box<dyn Error>> {
+    pub fn from_file(path: &Path) -> Result<Self, Box<dyn Error>> {
         let mut file = File::open(path)?;
         Self::from_buf(&mut file)
     }
@@ -125,18 +125,70 @@ impl Molecule_ {
 
             if value.starts_with('"') {
                 let g = &value[1..(value.len() - 1)]; // Remove the double quote delimiters.
-                value = String::from(regex!(r"\\(.)").replace_all(g.into(), "$1")); // De-escape characters.
+                value = String::from(regex!(r"\\(.)").replace_all(g, "$1")); // De-escape characters.
             }
 
             key_value_pairs.push((key, Value::String(value)));
         }
 
+        let mut key_value_pairs_ = Vec::new();
+        let mut a: Option<Vec<(String, usize, Property)>> = None;
+        for (key, value) in &key_value_pairs {
+            if key == &String::from("Properties") {
+                let mut properties = Vec::new();
+
+                let Value::String(q) = value else { panic!() };
+
+                let splits: Vec<_> = q.split(':').collect();
+
+                /*
+                const properties = [];
+                let i = 0;
+                while (i < splits.length) {
+                  const name = splits[i++];
+                  const type = splits[i++];
+                  const numColumns = Number(splits[i++]);
+
+                  if (!(Number.isInteger(numColumns) && numColumns >= 0)) {
+                    throw new XyzReaderError("invalid numColumns");
+                  }
+
+                  const property = { name, type, numColumns };
+                  properties.push(property);
+                }
+                return properties;
+                */
+
+                let mut i = 0;
+                while (i < splits.len()) {
+                    let name = String::from(splits[i]);
+                    i += 1;
+                    let typez = splits[i];
+                    i += 1;
+                    let num_columns: usize = splits[i].parse().unwrap();
+                    i += 1;
+
+                    let mut property = match typez {
+                        "R" => Property::Real(Vec::new()),
+                        "S" => Property::String(Vec::new()),
+                        _ => panic!(),
+                    };
+                    properties.push((name, num_columns, property));
+                }
+
+                a = Some(properties);
+            } else {
+                key_value_pairs_.push((key.clone(), value.clone()));
+            }
+        }
+
         // println!("\x1b[92m{d:?}\x1b[39m");
 
-        let mut a = [
+        let a_default = vec![
             (String::from("species"), 1, Property::String(Vec::new())),
             (String::from("pos"), 3usize, Property::Real(Vec::new())),
         ];
+        let mut a = a.unwrap_or(a_default);
 
         for _ in 0..num_atoms {
             let line = lines.next().unwrap().unwrap();
@@ -147,13 +199,13 @@ impl Molecule_ {
                 let n = *n;
                 match b {
                     Property::String(c) => {
-                        for i in 0..n {
+                        for _ in 0..n {
                             let species = split.next().unwrap().to_string();
                             c.push(species);
                         }
                     }
                     Property::Real(c) => {
-                        for i in 0..n {
+                        for _ in 0..n {
                             let val = split.next().unwrap().parse().unwrap();
                             c.push(val);
                         }
@@ -185,7 +237,7 @@ impl Molecule_ {
 
         Ok(Self {
             num_atoms,
-            key_value_pairs,
+            key_value_pairs: key_value_pairs_,
             atom_properties,
         })
     }
