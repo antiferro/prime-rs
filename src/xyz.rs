@@ -427,13 +427,16 @@ mod tests {
         }
     }
 
-    fn get_water_molecule_without_pbc() -> Molecule_ {
+    fn get_water_molecule_for_non_extended_xyz() -> Molecule_ {
         // The values are fictional.
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
         Molecule_ {
             num_atoms: 3,
-            key_value_pairs: Vec::new(),
+            key_value_pairs: vec![(
+                String::from("comment"),
+                Value::String(String::from("Original comment")),
+            )],
             atom_properties: vec![
                 (String::from("species"), Property::String(species)),
                 (String::from("pos"), Property::Real(pos)),
@@ -497,7 +500,7 @@ mod tests {
         let mut mock = ReadMock::new(
             "\
             3\n\
-            \n\
+            Original comment\n\
             H       -0.80000000      -0.60000000       0.00000000\n\
             O        0.00000000       0.00000000       0.00000000\n\
             H        0.80000000      -0.60000000       0.00000000\n\
@@ -506,7 +509,7 @@ mod tests {
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
         assert_eq!(
             Molecule_::from_buf(&mut mock).unwrap(),
-            get_water_molecule_without_pbc()
+            get_water_molecule_for_non_extended_xyz()
         );
     }
 
