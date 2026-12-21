@@ -60,7 +60,7 @@ fn read_molecule(lines: &mut Lines<BufReader<File>>) -> Result<Molecule, EofErro
 // I referred this documentation for the Extended XYZ format:
 // https://www.ovito.org/docs/current/reference/file_formats/input/xyz.html#extended-xyz-format
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Value {
     Real(f64),
     String(String), // Arrays are stored as `String`.
@@ -69,28 +69,30 @@ pub enum Value {
 // Written in .xyz in row-major manner (left-to-right columns then top-to-bottom lines).
 // `num_atoms` and `Vec::len` implicitly suggest the numbers of columns.
 // Integer and logical are not supported.
+#[derive(PartialEq, Debug)]
 pub enum Property<'a> {
     Real(&'a Vec<f64>),
     String(&'a Vec<String>),
 }
 
+#[derive(PartialEq, Debug)]
 pub struct Molecule_<'a> {
     pub num_atoms: usize,
     pub key_value_pairs: Vec<(String, Value)>,
     pub atom_properties: Vec<(String, Property<'a>)>,
 }
 impl<'a> Molecule_<'a> {
-    fn read_from_buf<T: Read>(_buf: &mut T) -> Result<Self, Box<dyn Error>> {
+    fn from_buf<T: Read>(_buf: &mut T) -> Result<Self, Box<dyn Error>> {
         todo!();
     }
 
     pub fn write_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         let mut file = File::create(path)?;
-        self.write_to_buf(&mut file)?;
+        self.to_buf(&mut file)?;
         Ok(())
     }
 
-    fn write_to_buf<T: Write>(&self, buf: &mut T) -> Result<(), Box<dyn Error>> {
+    fn to_buf<T: Write>(&self, buf: &mut T) -> Result<(), Box<dyn Error>> {
         for (_, property) in &self.atom_properties {
             match property {
                 Property::Real(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
@@ -193,12 +195,19 @@ impl<'a> Molecule_<'a> {
 mod tests {
     use super::*;
 
-    use std::cmp::min;
     use std::collections::VecDeque;
     use std::io;
 
+    // Mock file for reading
     struct ReadMock {
         buf: VecDeque<u8>,
+    }
+    impl ReadMock {
+        fn new(file_content: &str) -> Self {
+            Self {
+                buf: file_content.bytes().collect(),
+            }
+        }
     }
     impl Read for ReadMock {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -215,20 +224,20 @@ mod tests {
         }
     }
 
-    // Mock file
-    struct Mock {
+    // Mock file for writing
+    struct WriteMock {
         buf: Vec<u8>,
     }
-    impl Mock {
+    impl WriteMock {
         fn new() -> Self {
             Self { buf: Vec::new() }
         }
 
-        fn assert(&self, expected: &str) {
-            assert_eq!(str::from_utf8(&self.buf).unwrap(), expected);
+        fn assert(&self, expected_file_content: &str) {
+            assert_eq!(str::from_utf8(&self.buf).unwrap(), expected_file_content);
         }
     }
-    impl Write for Mock {
+    impl Write for WriteMock {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.buf.extend_from_slice(buf);
             Ok(buf.len())
@@ -240,7 +249,35 @@ mod tests {
     }
 
     #[test]
-    fn test() {
+    fn test_from_buf() {
+        // Mockup water molecule
+        // The values are fictional!
+        let species = vec![String::from("H"), String::from("O"), String::from("H")];
+        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
+        let expected_molecule = Molecule_ {
+            num_atoms: 3,
+            key_value_pairs: Vec::new(),
+            atom_properties: vec![
+                (String::from("species"), Property::String(&species)),
+                (String::from("pos"), Property::Real(&pos)),
+            ],
+        };
+
+        let mut mock = ReadMock::new(
+            "\
+            3\n\
+            Properties=species:S:1:pos:R:3\n\
+            H       -0.80000000      -0.60000000       0.00000000\n\
+            O        0.00000000       0.00000000       0.00000000\n\
+            H        0.80000000      -0.60000000       0.00000000\n\
+            ", // 1234567.12345678 1234567.12345678 1234567.12345678
+        );
+        let molecule = Molecule_::from_buf(&mut mock).unwrap();
+        assert_eq!(molecule, expected_molecule);
+    }
+
+    #[test]
+    fn test_to_buf() {
         // Mockup water molecule
         // The values are fictional!
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
@@ -259,8 +296,8 @@ mod tests {
             ],
         };
 
-        let mut mock = Mock::new();
-        molecule.write_to_buf(&mut mock).unwrap();
+        let mut mock = WriteMock::new();
+        molecule.to_buf(&mut mock).unwrap();
         mock.assert(
             "\
             3\n\
