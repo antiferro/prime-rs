@@ -82,7 +82,7 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         molecules[0].clone()
     };
 
-    let tensors = safetenferro::load_safetensors_permuted(model_path)?;
+    let tensors = antiferro_safetensors::load_safetensors_permuted(model_path)?;
     let model = match Model::new(&tensors) {
         Ok(model) => model,
         Err(err) => {
