@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Lines, Write};
+use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -80,6 +80,10 @@ pub struct Molecule_<'a> {
     pub atom_properties: Vec<(String, Property<'a>)>,
 }
 impl<'a> Molecule_<'a> {
+    fn read_from_buf<T: Read>(_buf: &mut T) -> Result<Self, Box<dyn Error>> {
+        todo!();
+    }
+
     pub fn write_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         let mut file = File::create(path)?;
         self.write_to_buf(&mut file)?;
@@ -189,7 +193,27 @@ impl<'a> Molecule_<'a> {
 mod tests {
     use super::*;
 
+    use std::cmp::min;
+    use std::collections::VecDeque;
     use std::io;
+
+    struct ReadMock {
+        buf: VecDeque<u8>,
+    }
+    impl Read for ReadMock {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let mut len = 0;
+            for i in 0..buf.len() {
+                let byte = match self.buf.pop_front() {
+                    None => break,
+                    Some(byte) => byte,
+                };
+                buf[i] = byte;
+                len += 1;
+            }
+            Ok(len)
+        }
+    }
 
     // Mock file
     struct Mock {
