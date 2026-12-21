@@ -77,10 +77,13 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
     // .xyz may contains multiple molecules.
     // The original mace code seems to calculate them in parallel.
     // For now, my engine only calculates the first molecule
+    /*
     let molecule = {
         let molecules = read_xyz_file(&input_path);
         molecules[0].clone()
     };
+    */
+    let mut molecule = Molecule_::from_file(input_path)?;
 
     let tensors = antiferro_safetensors::load_safetensors_permuted(model_path)?;
     let model = match Model::new(&tensors) {
@@ -122,15 +125,23 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
     // I'll port `node_e0`.
     // Needed tensors: `data["node_attrs"]`, `ctx.num_atoms_arange`, and `ctx.node_heads`.
 
+    /*
     let num_i = molecule.atoms.len(); // N_atoms in the paper
+    */
+    let num_i = molecule.num_atoms; // N_atoms in the paper
 
     let positions = {
+        /*
         let mut colmaj = Vec::new();
         for atom in &molecule.atoms {
             colmaj.push(atom.x);
             colmaj.push(atom.y);
             colmaj.push(atom.z);
         }
+        */
+        let Property::Real(colmaj) = molecule.get_atom_property("pos").unwrap().clone() else {
+            panic!()
+        };
         Tensor::from_vec_col_major(vec![3, num_i], colmaj)?
     }; // [3, num_i]; r in the paper
     let e_positions = runtime.variable_from(positions.duplicate()?)?;
@@ -146,8 +157,15 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         ]);
 
         let mut colmaj = Vec::new();
-        for atom in &molecule.atoms {
+        let Property::String(species) = molecule.get_atom_property("species").unwrap().clone()
+        else {
+            panic!()
+        };
+        for element in species.iter() {
+            /*
             let atomic_number = element_to_atomic_number[&atom.element];
+            */
+            let atomic_number = element_to_atomic_number[element];
             colmaj.push(atomic_number);
         }
 
@@ -369,15 +387,22 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         let mut edge_index_target_colmaj = Vec::new();
         let mut num_e = 0;
 
+        /*
         for (index1, atom1) in molecule.atoms.iter().enumerate() {
             for (index2, atom2) in molecule.atoms.iter().enumerate() {
+        */
+        let Property::Real(pos) = molecule.get_atom_property("pos").unwrap().clone() else {
+            panic!()
+        };
+        for index1 in 0..num_i {
+            for index2 in 0..num_i {
                 if index1 == index2 {
                     continue;
                 };
 
-                let delta_x = atom2.x - atom1.x;
-                let delta_y = atom2.y - atom1.y;
-                let delta_z = atom2.z - atom1.z;
+                let delta_x = pos[3 * index1 + 0] - pos[3 * index2 + 0];
+                let delta_y = pos[3 * index1 + 1] - pos[3 * index2 + 1];
+                let delta_z = pos[3 * index1 + 2] - pos[3 * index2 + 2];
 
                 let length = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
                 // This `length` is not used to construct the `lengths` tensor which should carry grad graph.
@@ -1139,21 +1164,26 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
             .unwrap()
             .neg(&mut engine)?;
 
+        /*
         let mut species_out = Vec::new();
         for atom in &molecule.atoms {
             species_out.push(atom.element.clone());
         }
+        */
 
+        /*
         let mut pos_out = Vec::new();
         for atom in &molecule.atoms {
             pos_out.push(atom.x);
             pos_out.push(atom.y);
             pos_out.push(atom.z);
         }
+        */
 
         let energy_out = total_energy.tensor_read().as_tensor().unwrap().get(&[])?;
         let (_, forces_out) = forces.into_vec_col_major()?;
 
+        /*
         let molecule = Molecule_ {
             num_atoms: num_i,
             key_value_pairs: vec![
@@ -1166,6 +1196,13 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
                 (String::from("MACE_forces"), Property::Real(forces_out)),
             ],
         };
+        */
+        molecule
+            .key_value_pairs
+            .push((String::from("MACE_energy"), Value::Real(*energy_out)));
+        molecule
+            .atom_properties
+            .push((String::from("MACE_forces"), Property::Real(forces_out)));
         molecule.to_file(output_path)?;
 
         // Implementation done!!! :D

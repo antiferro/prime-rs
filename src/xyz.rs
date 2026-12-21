@@ -345,6 +345,15 @@ impl Molecule_ {
         }
         Ok(())
     }
+
+    pub fn get_atom_property(&self, target_key: &str) -> Option<&Property> {
+        for (key, property) in self.atom_properties.iter() {
+            if key == target_key {
+                return Some(property);
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
