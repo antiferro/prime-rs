@@ -96,35 +96,55 @@ impl Molecule_ {
         let _comment_line = lines.next().unwrap().unwrap().trim();
         let key_value_pairs = Vec::new();
 
-        let mut a = vec![Property::String(Vec::new()), Property::Real(Vec::new())];
+        let mut a = vec![
+            (String::from("species"), 1, Property::String(Vec::new())),
+            (String::from("pos"), 3usize, Property::Real(Vec::new())),
+        ];
 
         for _ in 0..num_atoms {
             let line = lines.next().unwrap().unwrap();
             let line = line.trim();
             let mut split = line.split_whitespace();
 
+            for (_, n, b) in a.iter_mut() {
+                let n = *n;
+                match b {
+                    Property::String(c) => {
+                        for i in 0..n {
+                            let species = split.next().unwrap().to_string();
+                            c.push(species);
+                        }
+                    }
+                    Property::Real(c) => {
+                        for i in 0..n {
+                            let val = split.next().unwrap().parse().unwrap();
+                            c.push(val);
+                        }
+                    }
+                }
+            }
+
+            /*
             let species = split.next().unwrap().to_string();
             let pos_x = split.next().unwrap().parse().unwrap();
             let pos_y = split.next().unwrap().parse().unwrap();
             let pos_z = split.next().unwrap().parse().unwrap();
 
-            if let Some(b) = a.get_mut(0) {
+            if let Some((_, b)) = a.get_mut(0) {
                 let Property::String(c) = b else { todo!() };
                 c.push(species);
             };
 
-            if let Some(b) = a.get_mut(1) {
+            if let Some((_, b)) = a.get_mut(1) {
                 let Property::Real(c) = b else { todo!() };
                 c.push(pos_x);
                 c.push(pos_y);
                 c.push(pos_z);
             };
+            */
         }
 
-        let atom_properties = vec![
-            (String::from("species"), a[0].clone()),
-            (String::from("pos"), a[1].clone()),
-        ];
+        let atom_properties = a.iter().map(|(s, _, b)| (s.clone(), b.clone())).collect();
 
         Ok(Self {
             num_atoms,
