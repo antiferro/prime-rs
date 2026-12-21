@@ -249,9 +249,37 @@ mod tests {
     }
 
     #[test]
-    fn test_from_buf() {
+    fn test_from_buf_extended_xyz() {
         // Mockup water molecule
-        // The values are fictional!
+        // The values are fictional.
+        let species = vec![String::from("H"), String::from("O"), String::from("H")];
+        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
+        let expected_molecule = Molecule_ {
+            num_atoms: 3,
+            key_value_pairs: Vec::new(),
+            atom_properties: vec![
+                (String::from("species"), Property::String(&species)),
+                (String::from("pos"), Property::Real(&pos)),
+            ],
+        }
+
+        let mut mock = ReadMock::new(
+            "\
+            3\n\
+            Properties=species:S:1:pos:R:3\n\
+            H       -0.80000000      -0.60000000       0.00000000\n\
+            O        0.00000000       0.00000000       0.00000000\n\
+            H        0.80000000      -0.60000000       0.00000000\n\
+            ",
+        );
+        //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
+        assert_eq!(Molecule_::from_buf(&mut mock).unwrap(), expected_molecule);
+    }
+
+    #[test]
+    fn test_from_buf_non_extended_xyz() {
+        // Mockup water molecule
+        // The values are fictional.
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
         let expected_molecule = Molecule_ {
@@ -266,20 +294,49 @@ mod tests {
         let mut mock = ReadMock::new(
             "\
             3\n\
-            Properties=species:S:1:pos:R:3\n\
+            \n\
             H       -0.80000000      -0.60000000       0.00000000\n\
             O        0.00000000       0.00000000       0.00000000\n\
             H        0.80000000      -0.60000000       0.00000000\n\
-            ", // 1234567.12345678 1234567.12345678 1234567.12345678
+            ",
         );
-        let molecule = Molecule_::from_buf(&mut mock).unwrap();
-        assert_eq!(molecule, expected_molecule);
+        //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
+        assert_eq!(Molecule_::from_buf(&mut mock).unwrap(), expected_molecule);
+    }
+
+    #[test]
+    fn test_from_buf_format_variations() {
+        // Mockup water molecule
+        // The values are fictional.
+        let species = vec![String::from("H"), String::from("O"), String::from("H")];
+        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
+        let expected_molecule = Molecule_ {
+            num_atoms: 3,
+            key_value_pairs: Vec::new(),
+            atom_properties: vec![
+                (String::from("species"), Property::String(&species)),
+                (String::from("pos"), Property::Real(&pos)),
+            ],
+        };
+
+        // Each line is enclosed by space characters ('\x20' == ' ').
+        let mut mock = ReadMock::new(
+            "\
+            \x203 \n\
+            \x20Properties=species:S:1:pos:R:3 \n\
+            \x20H -0.8 -0.6 0 \n\
+            \x20O 0 0 0 \n\
+            \x20H 0.8 -0.6 0 \n\
+            ",
+        );
+        //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
+        assert_eq!(Molecule_::from_buf(&mut mock).unwrap(), expected_molecule);
     }
 
     #[test]
     fn test_to_buf() {
         // Mockup water molecule
-        // The values are fictional!
+        // The values are fictional.
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
         let mace_forces = vec![1.0, 0.5, 0.0, 0.0, -1.0, 0.0, -1.0, 0.5, 0.0];
@@ -305,8 +362,8 @@ mod tests {
             H       -0.80000000      -0.60000000       0.00000000       1.00000000       0.50000000       0.00000000\n\
             O        0.00000000       0.00000000       0.00000000       0.00000000      -1.00000000       0.00000000\n\
             H        0.80000000      -0.60000000       0.00000000      -1.00000000       0.50000000       0.00000000\n\
-            "
-            // 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678
+            ",
         );
+        //  Xx 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678
     }
 }
