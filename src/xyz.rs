@@ -3,6 +3,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::path::Path;
 
+use regex::regex;
+
 #[derive(Clone, Debug)]
 pub struct Atom {
     pub element: String,
@@ -93,10 +95,45 @@ impl Molecule_ {
 
         let num_atoms: usize = lines.next().unwrap().unwrap().trim().parse().unwrap();
 
-        let _comment_line = lines.next().unwrap().unwrap().trim();
-        let key_value_pairs = Vec::new();
+        // const matches = line.matchAll(
+        //   /("(?:[^"\\]|\\.)*"|[^ ="[\]{}\\]*)=("(?:[^"\\]|\\.)*"|[^ ="[\]{}\\]*)/g,
+        // );
 
-        let mut a = vec![
+        let e = lines.next().unwrap().unwrap();
+        let e = e.trim();
+        // rust needs `[` inside `[]` to be escaped. Javascript does not.
+        let d =
+            regex!(r#"("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)=("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)"#)
+                .captures_iter(e);
+
+        // for (const match of matches) {
+        //   const key = match[1];
+        //   let value = match[2];
+        //
+        //   if (value.startsWith('"')) {
+        //     value = value.slice(1, -1); // Remove the double quote delimiters.
+        //     value = value.replaceAll(/\\(.)/g, "$1"); // De-escape characters.
+        //   }
+        //
+        //   metadata[key] = value;
+        // }
+
+        let mut key_value_pairs = Vec::new();
+        for m in d {
+            let key = String::from(m.get(1).unwrap().as_str());
+            let mut value = String::from(m.get(2).unwrap().as_str());
+
+            if value.starts_with('"') {
+                let g = &value[1..(value.len() - 1)]; // Remove the double quote delimiters.
+                value = String::from(regex!(r"\\(.)").replace_all(g.into(), "$1")); // De-escape characters.
+            }
+
+            key_value_pairs.push((key, Value::String(value)));
+        }
+
+        // println!("\x1b[92m{d:?}\x1b[39m");
+
+        let mut a = [
             (String::from("species"), 1, Property::String(Vec::new())),
             (String::from("pos"), 3usize, Property::Real(Vec::new())),
         ];

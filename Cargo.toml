@@ -5,6 +5,7 @@ edition = "2024"
 [dependencies]
 antiferro-pretty = { git = "https://github.com/antiferro/pretty-rs.git" }
 antiferro-safetensors = { git = "https://github.com/antiferro/safetensors-rs.git" }
+regex = "1.13"
 tenferro-ad = "0.16"
 tenferro-einsum = { version = "0.16", features = ["autodiff"] }
 tenferro-cpu = "0.16"
