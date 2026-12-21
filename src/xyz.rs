@@ -70,18 +70,18 @@ pub enum Value {
 // `num_atoms` and `Vec::len` implicitly suggest the numbers of columns.
 // Integer and logical are not supported.
 #[derive(PartialEq, Debug)]
-pub enum Property<'a> {
-    Real(&'a Vec<f64>),
-    String(&'a Vec<String>),
+pub enum Property {
+    Real(Vec<f64>),
+    String(Vec<String>),
 }
 
 #[derive(PartialEq, Debug)]
-pub struct Molecule_<'a> {
+pub struct Molecule_ {
     pub num_atoms: usize,
     pub key_value_pairs: Vec<(String, Value)>,
-    pub atom_properties: Vec<(String, Property<'a>)>,
+    pub atom_properties: Vec<(String, Property)>,
 }
-impl<'a> Molecule_<'a> {
+impl Molecule_ {
     pub fn from_file(&self, path: &Path) -> Result<Self, Box<dyn Error>> {
         let mut file = File::open(path)?;
         Self::from_buf(&mut file)
@@ -117,8 +117,8 @@ impl<'a> Molecule_<'a> {
         }
 
         let atom_properties = vec![
-            (String::from("species"), Property::String(&species_vec)),
-            (String::from("pos"), Property::String(&pos_vec)),
+            (String::from("species"), Property::String(species_vec)),
+            (String::from("pos"), Property::String(pos_vec)),
         ];
 
         Ok(Self {
@@ -290,21 +290,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_from_buf_extended_xyz() {
+    fn get_water_molecule() -> Molecule_ {
         // Mockup water molecule
         // The values are fictional.
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
-        let expected_molecule = Molecule_ {
+        Molecule_ {
             num_atoms: 3,
             key_value_pairs: Vec::new(),
             atom_properties: vec![
-                (String::from("species"), Property::String(&species)),
-                (String::from("pos"), Property::Real(&pos)),
+                (String::from("species"), Property::String(species)),
+                (String::from("pos"), Property::Real(pos)),
             ],
-        };
+        }
+    }
 
+    fn get_water_molecule_with_mace_results() -> Molecule_ {
+        // Mockup water molecule
+        // The values are fictional.
+        let species = vec![String::from("H"), String::from("O"), String::from("H")];
+        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
+        let mace_forces = vec![1.0, 0.5, 0.0, 0.0, -1.0, 0.0, -1.0, 0.5, 0.0];
+        Molecule_ {
+            num_atoms: 3,
+            key_value_pairs: vec![
+                (String::from("MACE_energy"), Value::Real(-10.0)),
+                (String::from("pbc"), Value::String(String::from("F F F"))),
+            ],
+            atom_properties: vec![
+                (String::from("species"), Property::String(species)),
+                (String::from("pos"), Property::Real(pos)),
+                (String::from("MACE_forces"), Property::Real(mace_forces)),
+            ],
+        }
+    }
+
+    #[test]
+    fn test_from_buf_extended_xyz() {
         let mut mock = ReadMock::new(
             "\
             3\n\
@@ -315,24 +337,14 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
-        assert_eq!(Molecule_::from_buf(&mut mock).unwrap(), expected_molecule);
+        assert_eq!(
+            Molecule_::from_buf(&mut mock).unwrap(),
+            get_water_molecule()
+        );
     }
 
     #[test]
     fn test_from_buf_non_extended_xyz() {
-        // Mockup water molecule
-        // The values are fictional.
-        let species = vec![String::from("H"), String::from("O"), String::from("H")];
-        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
-        let expected_molecule = Molecule_ {
-            num_atoms: 3,
-            key_value_pairs: Vec::new(),
-            atom_properties: vec![
-                (String::from("species"), Property::String(&species)),
-                (String::from("pos"), Property::Real(&pos)),
-            ],
-        };
-
         let mut mock = ReadMock::new(
             "\
             3\n\
@@ -343,24 +355,14 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
-        assert_eq!(Molecule_::from_buf(&mut mock).unwrap(), expected_molecule);
+        assert_eq!(
+            Molecule_::from_buf(&mut mock).unwrap(),
+            get_water_molecule()
+        );
     }
 
     #[test]
     fn test_from_buf_format_variations() {
-        // Mockup water molecule
-        // The values are fictional.
-        let species = vec![String::from("H"), String::from("O"), String::from("H")];
-        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
-        let expected_molecule = Molecule_ {
-            num_atoms: 3,
-            key_value_pairs: Vec::new(),
-            atom_properties: vec![
-                (String::from("species"), Property::String(&species)),
-                (String::from("pos"), Property::Real(&pos)),
-            ],
-        };
-
         // Each line is enclosed by space characters ('\x20' == ' ').
         let mut mock = ReadMock::new(
             "\
@@ -372,31 +374,18 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
-        assert_eq!(Molecule_::from_buf(&mut mock).unwrap(), expected_molecule);
+        assert_eq!(
+            Molecule_::from_buf(&mut mock).unwrap(),
+            get_water_molecule()
+        );
     }
 
     #[test]
     fn test_to_buf() {
-        // Mockup water molecule
-        // The values are fictional.
-        let species = vec![String::from("H"), String::from("O"), String::from("H")];
-        let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
-        let mace_forces = vec![1.0, 0.5, 0.0, 0.0, -1.0, 0.0, -1.0, 0.5, 0.0];
-        let molecule = Molecule_ {
-            num_atoms: 3,
-            key_value_pairs: vec![
-                (String::from("MACE_energy"), Value::Real(-10.0)),
-                (String::from("pbc"), Value::String(String::from("F F F"))),
-            ],
-            atom_properties: vec![
-                (String::from("species"), Property::String(&species)),
-                (String::from("pos"), Property::Real(&pos)),
-                (String::from("MACE_forces"), Property::Real(&mace_forces)),
-            ],
-        };
-
         let mut mock = WriteMock::new();
-        molecule.to_buf(&mut mock).unwrap();
+        get_water_molecule_with_mace_results()
+            .to_buf(&mut mock)
+            .unwrap();
         mock.assert(
             "\
             3\n\

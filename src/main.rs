@@ -1161,9 +1161,9 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
                 (String::from("pbc"), Value::String(String::from("F F F"))),
             ],
             atom_properties: vec![
-                (String::from("species"), Property::String(&species_out)),
-                (String::from("pos"), Property::Real(&pos_out)),
-                (String::from("MACE_forces"), Property::Real(&forces_out)),
+                (String::from("species"), Property::String(species_out)),
+                (String::from("pos"), Property::Real(pos_out)),
+                (String::from("MACE_forces"), Property::Real(forces_out)),
             ],
         };
         molecule.to_file(output_path)?;
