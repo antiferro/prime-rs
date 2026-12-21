@@ -438,7 +438,7 @@ mod tests {
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         Molecule_ {
             num_atoms: 3,
-            key_value_pairs: Vec::new(),
+            key_value_pairs: vec![(String::from("pbc"), Value::String(String::from("F F F")))],
             atom_properties: vec![
                 (String::from("pos"), Property::Real(pos)),
                 (String::from("species"), Property::String(species)),
