@@ -69,7 +69,7 @@ pub enum Value {
 // Written in .xyz in row-major manner (left-to-right columns then top-to-bottom lines).
 // `num_atoms` and `Vec::len` implicitly suggest the numbers of columns.
 // Integer and logical are not supported.
-#[derive(PartialEq, Debug)]
+#[derive(PartialEq, Debug, Clone)]
 pub enum Property {
     Real(Vec<f64>),
     String(Vec<String>),
@@ -96,8 +96,7 @@ impl Molecule_ {
         let _comment_line = lines.next().unwrap().unwrap().trim();
         let key_value_pairs = Vec::new();
 
-        let mut species_vec = Vec::new();
-        let mut pos_vec = Vec::new();
+        let mut a = vec![Property::String(Vec::new()), Property::Real(Vec::new())];
 
         for _ in 0..num_atoms {
             let line = lines.next().unwrap().unwrap();
@@ -109,15 +108,22 @@ impl Molecule_ {
             let pos_y = split.next().unwrap().parse().unwrap();
             let pos_z = split.next().unwrap().parse().unwrap();
 
-            species_vec.push(species);
-            pos_vec.push(pos_x);
-            pos_vec.push(pos_y);
-            pos_vec.push(pos_z);
+            if let Some(b) = a.get_mut(0) {
+                let Property::String(c) = b else { todo!() };
+                c.push(species);
+            };
+
+            if let Some(b) = a.get_mut(1) {
+                let Property::Real(c) = b else { todo!() };
+                c.push(pos_x);
+                c.push(pos_y);
+                c.push(pos_z);
+            };
         }
 
         let atom_properties = vec![
-            (String::from("species"), Property::String(species_vec)),
-            (String::from("pos"), Property::Real(pos_vec)),
+            (String::from("species"), a[0].clone()),
+            (String::from("pos"), a[1].clone()),
         ];
 
         Ok(Self {
