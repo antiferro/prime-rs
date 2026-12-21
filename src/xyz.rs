@@ -91,9 +91,9 @@ impl Molecule_ {
         let reader = BufReader::new(buf);
         let mut lines = reader.lines();
 
-        let num_atoms: usize = lines.next().unwrap().unwrap().parse().unwrap();
+        let num_atoms: usize = lines.next().unwrap().unwrap().trim().parse().unwrap();
 
-        let _comment_line = lines.next().unwrap().unwrap();
+        let _comment_line = lines.next().unwrap().unwrap().trim();
         let key_value_pairs = Vec::new();
 
         let mut species_vec = Vec::new();
@@ -101,8 +101,7 @@ impl Molecule_ {
 
         for _ in 0..num_atoms {
             let line = lines.next().unwrap().unwrap();
-            line.strip_prefix(char::is_whitespace);
-            line.strip_suffix(char::is_whitespace);
+            let line = line.trim();
             let mut split = line.split_whitespace();
 
             let species = split.next().unwrap().to_string();
@@ -118,7 +117,7 @@ impl Molecule_ {
 
         let atom_properties = vec![
             (String::from("species"), Property::String(species_vec)),
-            (String::from("pos"), Property::String(pos_vec)),
+            (String::from("pos"), Property::Real(pos_vec)),
         ];
 
         Ok(Self {
