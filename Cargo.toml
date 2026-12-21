@@ -9,5 +9,6 @@ tenferro-ad = "0.16"
 tenferro-einsum = { version = "0.16", features = ["autodiff"] }
 tenferro-cpu = "0.16"
 tenferro-runtime = "0.16"
+tenferro-special = { git = "https://github.com/tensor4all/tenferro-sci-rs.git" }
 tenferro-tensor = "0.16"
 tsci-specials = { git = "https://github.com/tensor4all/tenferro-sci-rs.git" }

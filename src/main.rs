@@ -484,6 +484,11 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
     //
     // I have to write spherical harmonics formula in Rust
     // with retaining the grad graph.
+    //
+    // Update 2026-12-21:
+    // tenferro-special (Not plural!) starts to appear on the tenferro-sci-rs repo!
+    // There are gamma function family and exponentials. Spherical harmonics not defined yet.
+    // I'm really looking forward to it!
 
     let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
     let e_y00 = runtime.constant_from(y00.duplicate()?)?;
