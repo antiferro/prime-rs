@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn test_from_buf_with_extended_xyz() {
-        let mut mock = ReadMock::new(
+        let mock = ReadMock::new(
             "\
             3\n\
             Properties=species:S:1:pos:R:3 pbc=\"F F F\"\n\
@@ -404,15 +404,16 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
+        let mut reader = BufReader::new(mock);
         assert_eq!(
-            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            Molecule::from_buf(&mut reader).unwrap().unwrap(),
             get_water_molecule(),
         );
     }
 
     #[test]
     fn test_from_buf_with_non_extended_xyz() {
-        let mut mock = ReadMock::new(
+        let mock = ReadMock::new(
             "\
             3\n\
             Original comment\n\
@@ -422,8 +423,9 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
+        let mut reader = BufReader::new(mock);
         assert_eq!(
-            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            Molecule::from_buf(&mut reader).unwrap().unwrap(),
             get_water_molecule_for_non_extended_xyz(),
         );
     }
@@ -431,7 +433,7 @@ mod tests {
     #[test]
     fn test_from_buf_with_whitespace_variations() {
         // Each line is enclosed by space characters ('\x20' == ' ').
-        let mut mock = ReadMock::new(
+        let mock = ReadMock::new(
             "\
             \x203\n \
             \x20Properties=species:S:1:pos:R:3 pbc=\"F F F\" \n\
@@ -440,8 +442,9 @@ mod tests {
             \x20H  0.80000000 -0.60000000  0.00000000\n \
             ",
         );
+        let mut reader = BufReader::new(mock);
         assert_eq!(
-            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            Molecule::from_buf(&mut reader).unwrap().unwrap(),
             get_water_molecule(),
         );
     }
@@ -449,7 +452,7 @@ mod tests {
     #[test]
     fn test_from_buf_with_real_format_variations() {
         // Scientific notation, number of digits, and sign
-        let mut mock = ReadMock::new(
+        let mock = ReadMock::new(
             "\
             3\n\
             Properties=species:S:1:pos:R:3 pbc=\"F F F\"\n\
@@ -459,15 +462,16 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
+        let mut reader = BufReader::new(mock);
         assert_eq!(
-            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            Molecule::from_buf(&mut reader).unwrap().unwrap(),
             get_water_molecule(),
         );
     }
 
     #[test]
     fn test_from_buf_with_swapped_properties() {
-        let mut mock = ReadMock::new(
+        let mock = ReadMock::new(
             "\
             3\n\
             Properties=pos:R:3:species:S:1 pbc=\"F F F\"\n\
@@ -477,8 +481,9 @@ mod tests {
             ",
         );
         //  1234567.12345678 1234567.12345678 1234567.12345678 Xx
+        let mut reader = BufReader::new(mock);
         assert_eq!(
-            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            Molecule::from_buf(&mut reader).unwrap().unwrap(),
             get_water_molecule_with_swapped_properties(),
         );
     }
