@@ -400,7 +400,7 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
                     continue;
                 };
 
-                let delta_x = pos[3 * index1 + 0] - pos[3 * index2 + 0];
+                let delta_x = pos[3 * index1] - pos[3 * index2];
                 let delta_y = pos[3 * index1 + 1] - pos[3 * index2 + 1];
                 let delta_z = pos[3 * index1 + 2] - pos[3 * index2 + 2];
 
@@ -1190,7 +1190,7 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
                 (String::from("MACE_energy"), Value::Real(*energy_out)),
                 (String::from("pbc"), Value::String(String::from("F F F"))),
             ],
-            atom_properties: vec![
+            properties: vec![
                 (String::from("species"), Property::String(species_out)),
                 (String::from("pos"), Property::Real(pos_out)),
                 (String::from("MACE_forces"), Property::Real(forces_out)),
@@ -1201,7 +1201,7 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
             .key_value_pairs
             .push((String::from("MACE_energy"), format!("{:.15}", energy_out)));
         molecule
-            .atom_properties
+            .properties
             .push((String::from("MACE_forces"), Property::Real(forces_out)));
         molecule.to_file(output_path)?;
 

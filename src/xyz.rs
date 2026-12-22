@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Lines, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 
 use regex::regex;
@@ -8,39 +8,47 @@ use regex::regex;
 // I referred this documentation for the Extended XYZ format:
 // https://www.ovito.org/docs/current/reference/file_formats/input/xyz.html#extended-xyz-format
 
-// Written in .xyz in row-major manner (left-to-right columns then top-to-bottom lines).
+#[derive(Debug)]
+pub enum ReadError {
+    EofError,
+    Error(Box<dyn Error>),
+}
+
+// .xyz stores properties in the left-to-right columns then top-to-bottom lines manner.
 // `num_atoms` and `Vec::len` implicitly suggest the numbers of columns.
-// Integer and logical are not supported.
+// Integer (I) and logical (L) are not supported here.
 #[derive(PartialEq, Debug, Clone)]
 pub enum Property {
-    Real(Vec<f64>),
-    String(Vec<String>),
+    Real(Vec<f64>),      // R
+    String(Vec<String>), // S
 }
 
 #[derive(PartialEq, Debug)]
 pub struct Molecule {
     pub num_atoms: usize,
     pub key_value_pairs: Vec<(String, String)>,
-    pub atom_properties: Vec<(String, Property)>,
+    pub properties: Vec<(String, Property)>,
 }
 impl Molecule {
     pub fn from_file(path: &Path) -> Result<Self, Box<dyn Error>> {
         let mut file = File::open(path)?;
-        Self::from_buf(&mut file)
+        Ok(Self::from_buf(&mut file).unwrap().unwrap())
     }
 
-    fn from_buf<T: Read>(buf: &mut T) -> Result<Self, Box<dyn Error>> {
+    fn from_buf<T: Read>(buf: &mut T) -> Result<Option<Self>, ReadError> {
         let reader = BufReader::new(buf);
         let mut lines = reader.lines();
 
-        let num_atoms: usize = lines.next().unwrap().unwrap().trim().parse().unwrap();
+        let line = lines
+            .next()
+            .ok_or(ReadError::EofError)?
+            .or_else(|err| Err(ReadError::Error(Box::new(err))))?;
 
-        // const matches = line.matchAll(
-        //   /("(?:[^"\\]|\\.)*"|[^ ="[\]{}\\]*)=("(?:[^"\\]|\\.)*"|[^ ="[\]{}\\]*)/g,
-        // );
+        println!("{line:?}");
+
+        let num_atoms: usize = line.trim().parse().unwrap();
 
         let e = lines.next().unwrap().unwrap();
-        // rust needs `[` inside `[]` to be escaped. Javascript does not.
 
         let mut key_value_pairs_ = Vec::new();
         let mut a: Option<Vec<(String, usize, Property)>> = None;
@@ -51,18 +59,6 @@ impl Molecule {
             let d =
                 regex!(r#"("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)=("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)\s*"#)
                     .captures_iter(&e);
-
-            // for (const match of matches) {
-            //   const key = match[1];
-            //   let value = match[2];
-            //
-            //   if (value.startsWith('"')) {
-            //     value = value.slice(1, -1); // Remove the double quote delimiters.
-            //     value = value.replaceAll(/\\(.)/g, "$1"); // De-escape characters.
-            //   }
-            //
-            //   metadata[key] = value;
-            // }
 
             let mut key_value_pairs = Vec::new();
             for m in d {
@@ -85,26 +81,8 @@ impl Molecule {
 
                     let splits: Vec<_> = q.split(':').collect();
 
-                    /*
-                    const properties = [];
-                    let i = 0;
-                    while (i < splits.length) {
-                      const name = splits[i++];
-                      const type = splits[i++];
-                      const numColumns = Number(splits[i++]);
-
-                      if (!(Number.isInteger(numColumns) && numColumns >= 0)) {
-                        throw new XyzReaderError("invalid numColumns");
-                      }
-
-                      const property = { name, type, numColumns };
-                      properties.push(property);
-                    }
-                    return properties;
-                    */
-
                     let mut i = 0;
-                    while (i < splits.len()) {
+                    while i < splits.len() {
                         let name = String::from(splits[i]);
                         i += 1;
                         let typez = splits[i];
@@ -112,7 +90,7 @@ impl Molecule {
                         let num_columns: usize = splits[i].parse().unwrap();
                         i += 1;
 
-                        let mut property = match typez {
+                        let property = match typez {
                             "R" => Property::Real(Vec::new()),
                             "S" => Property::String(Vec::new()),
                             _ => panic!(),
@@ -128,12 +106,10 @@ impl Molecule {
         } else {
             // xyz
             key_value_pairs_.push(
-                (String::from("comment"), String::from(e)),
+                (String::from("comment"), e),
             );
             a = None;
         }
-
-        // println!("\x1b[92m{d:?}\x1b[39m");
 
         let a_default = vec![
             (String::from("species"), 1, Property::String(Vec::new())),
@@ -163,34 +139,15 @@ impl Molecule {
                     }
                 }
             }
-
-            /*
-            let species = split.next().unwrap().to_string();
-            let pos_x = split.next().unwrap().parse().unwrap();
-            let pos_y = split.next().unwrap().parse().unwrap();
-            let pos_z = split.next().unwrap().parse().unwrap();
-
-            if let Some((_, b)) = a.get_mut(0) {
-                let Property::String(c) = b else { todo!() };
-                c.push(species);
-            };
-
-            if let Some((_, b)) = a.get_mut(1) {
-                let Property::Real(c) = b else { todo!() };
-                c.push(pos_x);
-                c.push(pos_y);
-                c.push(pos_z);
-            };
-            */
         }
 
-        let atom_properties = a.iter().map(|(s, _, b)| (s.clone(), b.clone())).collect();
+        let properties = a.iter().map(|(s, _, b)| (s.clone(), b.clone())).collect();
 
-        Ok(Self {
+        Ok(Some(Self {
             num_atoms,
             key_value_pairs: key_value_pairs_,
-            atom_properties,
-        })
+            properties,
+        }))
     }
 
     pub fn to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
@@ -200,7 +157,7 @@ impl Molecule {
     }
 
     fn to_buf<T: Write>(&self, buf: &mut T) -> Result<(), Box<dyn Error>> {
-        for (_, property) in &self.atom_properties {
+        for (_, property) in &self.properties {
             match property {
                 Property::Real(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
                 Property::String(colmaj) => assert_eq!(colmaj.len() % self.num_atoms, 0),
@@ -213,7 +170,7 @@ impl Molecule {
             let properties = {
                 let mut items = Vec::new();
 
-                for (key, property) in self.atom_properties.iter() {
+                for (key, property) in self.properties.iter() {
                     items.push(key.clone());
 
                     match property {
@@ -265,7 +222,7 @@ impl Molecule {
             let line = {
                 let mut items = Vec::new();
 
-                for (_, property) in &self.atom_properties {
+                for (_, property) in &self.properties {
                     match property {
                         Property::String(colmaj) => {
                             let num_columns = colmaj.len() / self.num_atoms;
@@ -290,7 +247,7 @@ impl Molecule {
     }
 
     pub fn get_atom_property(&self, target_key: &str) -> Option<&Property> {
-        for (key, property) in self.atom_properties.iter() {
+        for (key, property) in self.properties.iter() {
             if key == target_key {
                 return Some(property);
             }
@@ -363,7 +320,7 @@ mod tests {
         Molecule {
             num_atoms: 3,
             key_value_pairs: vec![(String::from("pbc"), String::from("F F F"))],
-            atom_properties: vec![
+            properties: vec![
                 (String::from("species"), Property::String(species)),
                 (String::from("pos"), Property::Real(pos)),
             ],
@@ -375,7 +332,7 @@ mod tests {
         Molecule {
             num_atoms: 3,
             key_value_pairs: vec![(String::from("comment"), String::from("Original comment"))],
-            atom_properties: vec![
+            properties: vec![
                 (String::from("species"), Property::String(species)),
                 (String::from("pos"), Property::Real(pos)),
             ],
@@ -387,7 +344,7 @@ mod tests {
         Molecule {
             num_atoms: 3,
             key_value_pairs: vec![(String::from("pbc"), String::from("F F F"))],
-            atom_properties: vec![
+            properties: vec![
                 (String::from("pos"), Property::Real(pos)),
                 (String::from("species"), Property::String(species)),
             ],
@@ -406,7 +363,7 @@ mod tests {
                 ),
                 (String::from("pbc"), String::from("F F F")),
             ],
-            atom_properties: vec![
+            properties: vec![
                 (String::from("species"), Property::String(species)),
                 (String::from("pos"), Property::Real(pos)),
                 (String::from("MACE_forces"), Property::Real(mace_forces)),
