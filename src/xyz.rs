@@ -8,12 +8,6 @@ use regex::regex;
 // I referred this documentation for the Extended XYZ format:
 // https://www.ovito.org/docs/current/reference/file_formats/input/xyz.html#extended-xyz-format
 
-#[derive(Clone, PartialEq, Debug)]
-pub enum Value {
-    Real(f64),
-    String(String), // Arrays are stored as `String`.
-}
-
 // Written in .xyz in row-major manner (left-to-right columns then top-to-bottom lines).
 // `num_atoms` and `Vec::len` implicitly suggest the numbers of columns.
 // Integer and logical are not supported.
@@ -26,7 +20,7 @@ pub enum Property {
 #[derive(PartialEq, Debug)]
 pub struct Molecule {
     pub num_atoms: usize,
-    pub key_value_pairs: Vec<(String, Value)>,
+    pub key_value_pairs: Vec<(String, String)>,
     pub atom_properties: Vec<(String, Property)>,
 }
 impl Molecule {
@@ -80,14 +74,14 @@ impl Molecule {
                     value = String::from(regex!(r"\\(.)").replace_all(g, "$1")); // De-escape characters.
                 }
 
-                key_value_pairs.push((key, Value::String(value)));
+                key_value_pairs.push((key, value));
             }
 
             for (key, value) in &key_value_pairs {
                 if key == &String::from("Properties") {
                     let mut properties = Vec::new();
 
-                    let Value::String(q) = value else { panic!() };
+                    let q = value;
 
                     let splits: Vec<_> = q.split(':').collect();
 
@@ -134,7 +128,7 @@ impl Molecule {
         } else {
             // xyz
             key_value_pairs_.push(
-                (String::from("comment"), Value::String(String::from(e))),
+                (String::from("comment"), String::from(e)),
             );
             a = None;
         }
@@ -241,35 +235,27 @@ impl Molecule {
                 items.join(":")
             };
 
-            let mut key_value_pairs = vec![(String::from("Properties"), Value::String(properties))];
+            let mut key_value_pairs = vec![(String::from("Properties"), properties)];
             key_value_pairs.extend(self.key_value_pairs.clone());
 
             let mut comment_line_items = Vec::new();
             for (key, value) in key_value_pairs {
-                match value {
-                    Value::String(string_value) => {
-                        let escaped_value = if string_value.chars().any(|a| {
-                            a.is_whitespace()
-                                || ['=', '"', ',', '[', ']', '{', '}', '\\'].contains(&a)
-                        }) {
-                            let backslashed_value: String = string_value
-                                .chars()
-                                .map(|a| match a {
-                                    '\\' => String::from("\\\\"),
-                                    '\"' => String::from("\\\""),
-                                    a => String::from(a),
-                                })
-                                .collect();
-                            format!("\"{backslashed_value}\"")
-                        } else {
-                            string_value.clone()
-                        };
-                        comment_line_items.push(format!("{key}={escaped_value}"));
-                    }
-                    Value::Real(real_value) => {
-                        comment_line_items.push(format!("{key}={real_value:.15}"));
-                    }
-                }
+                let escaped_value = if value.chars().any(|a| {
+                    a.is_whitespace() || ['=', '"', ',', '[', ']', '{', '}', '\\'].contains(&a)
+                }) {
+                    let backslashed_value: String = value
+                        .chars()
+                        .map(|a| match a {
+                            '\\' => String::from("\\\\"),
+                            '\"' => String::from("\\\""),
+                            a => String::from(a),
+                        })
+                        .collect();
+                    format!("\"{backslashed_value}\"")
+                } else {
+                    value.clone()
+                };
+                comment_line_items.push(format!("{key}={escaped_value}"));
             }
             comment_line_items.join(" ")
         };
