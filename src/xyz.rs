@@ -297,10 +297,6 @@ mod tests {
         fn new() -> Self {
             Self { buf: Vec::new() }
         }
-
-        fn assert(&self, expected_file_content: &str) {
-            assert_eq!(str::from_utf8(&self.buf).unwrap(), expected_file_content);
-        }
     }
     impl Write for WriteMock {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -383,7 +379,10 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
-        assert_eq!(Molecule::from_buf(&mut mock).unwrap(), get_water_molecule());
+        assert_eq!(
+            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            get_water_molecule(),
+        );
     }
 
     #[test]
@@ -399,8 +398,8 @@ mod tests {
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
         assert_eq!(
-            Molecule::from_buf(&mut mock).unwrap(),
-            get_water_molecule_for_non_extended_xyz()
+            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            get_water_molecule_for_non_extended_xyz(),
         );
     }
 
@@ -416,7 +415,10 @@ mod tests {
             \x20H  0.80000000 -0.60000000  0.00000000\n \
             ",
         );
-        assert_eq!(Molecule::from_buf(&mut mock).unwrap(), get_water_molecule());
+        assert_eq!(
+            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            get_water_molecule(),
+        );
     }
 
     #[test]
@@ -432,7 +434,10 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
-        assert_eq!(Molecule::from_buf(&mut mock).unwrap(), get_water_molecule());
+        assert_eq!(
+            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            get_water_molecule(),
+        );
     }
 
     #[test]
@@ -448,8 +453,8 @@ mod tests {
         );
         //  1234567.12345678 1234567.12345678 1234567.12345678 Xx
         assert_eq!(
-            Molecule::from_buf(&mut mock).unwrap(),
-            get_water_molecule_with_swapped_properties()
+            Molecule::from_buf(&mut mock).unwrap().unwrap(),
+            get_water_molecule_with_swapped_properties(),
         );
     }
 
@@ -459,15 +464,14 @@ mod tests {
         get_water_molecule_with_mace_results()
             .to_buf(&mut mock)
             .unwrap();
-        mock.assert(
-            "\
+        let expected_file_content = b"\
             3\n\
             Properties=species:S:1:pos:R:3:MACE_forces:R:3 MACE_energy=-10.000000000000000 pbc=\"F F F\"\n\
             H       -0.80000000      -0.60000000       0.00000000       1.00000000       0.50000000       0.00000000\n\
             O        0.00000000       0.00000000       0.00000000       0.00000000      -1.00000000       0.00000000\n\
             H        0.80000000      -0.60000000       0.00000000      -1.00000000       0.50000000       0.00000000\n\
-            ",
-        );
+            ";
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678 1234567.12345678
+        assert_eq!(mock.buf, expected_file_content);
     }
 }
