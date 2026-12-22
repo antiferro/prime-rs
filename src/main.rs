@@ -17,15 +17,16 @@ fn main() {
         eprintln!("Usage: cargo run --release -- <MODEL> <INPUT> <OUTPUT>");
         eprintln!();
         eprintln!("  <MODEL>");
-        eprintln!("    Path to the MACE model file in the Safetensors format.");
+        eprintln!("    Path to the MACE model file in the Safetensors format");
         eprintln!("    Please use converter.py to convert .model to .safetensors.");
         eprintln!();
         eprintln!("  <INPUT>");
-        eprintln!("    Path to the input molecule configulation file in the XYZ format.");
+        eprintln!("    Path to the input XYZ file");
+        eprintln!("    This engine reads the molecule configurations from it.");
         eprintln!();
         eprintln!("  <OUTPUT>");
-        eprintln!("    Path to the output molecule configulation file in the XYZ format.");
-
+        eprintln!("    Path to the output XYZ file");
+        eprintln!("    This engine writes the evaluation result to it.");
         exit(1);
     }
 
@@ -47,7 +48,7 @@ fn main() {
 
     for molecule in molecules.iter_mut() {
         if let Err(err) = evaluate(model_path, &mut *molecule) {
-            eprintln!("Sorry, an error occured while running the model.");
+            eprintln!("Sorry, an error occured during evaluation.");
             eprintln!("{err:?}");
         }
     }
