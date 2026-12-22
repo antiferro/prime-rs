@@ -15,7 +15,7 @@ use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor
 use tenferro_tensor::DType;
 
 use loader::{Interaction, Model, Product};
-use xyz::{Property, read_xyz_file, write_xyz_file};
+use xyz::{Molecule, Property, read_xyz_file, write_xyz_file};
 
 // These magic numbers are obtained by putting `self._compiled_main.code` in e3nn's source code
 // with mace-mp-0a-small.model as the model.
@@ -62,31 +62,40 @@ fn main() {
     let input_path = Path::new(&args[2]);
     let output_path = Path::new(&args[3]);
 
-    match run(model_path, input_path, output_path) {
-        Ok(_) => {
-            eprintln!("Output saved at {}.", output_path.to_string_lossy());
-        }
+    let mut molecules = match read_xyz_file(input_path) {
+        Ok(molecules) => molecules,
         Err(err) => {
+            eprintln!(
+                "Sorry, an error occured while reading from {}.",
+                input_path.to_string_lossy()
+            );
+            eprintln!("{err:?}");
+            exit(1);
+        }
+    };
+
+    println!("\x1b[93m{molecules:?}\x1b[39m");
+
+    for molecule in molecules.iter_mut() {
+        if let Err(err) = run(model_path, &mut *molecule) {
             eprintln!("Sorry, an error occured while running the model.");
             eprintln!("{err:?}");
         }
     }
+
+    println!("\x1b[93m{molecules:?}\x1b[39m");
+
+    if let Err(err) = write_xyz_file(&molecules, output_path) {
+        eprintln!(
+            "Sorry, an error occured while writing to {}.",
+            output_path.to_string_lossy()
+        );
+        eprintln!("{err:?}");
+        exit(1);
+    }
 }
 
-fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), Box<dyn Error>> {
-    // .xyz may contains multiple molecules.
-    // The original mace code seems to calculate them in parallel.
-    // For now, my engine only calculates the first molecule
-    /*
-    let molecule = {
-        let molecules = read_xyz_file(&input_path);
-        molecules[0].clone()
-    };
-    */
-
-    let mut molecules = read_xyz_file(input_path)?;
-    let molecule = &mut molecules[0];
-
+fn run(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dyn Error>> {
     let tensors = antiferro_safetensors::load_safetensors_permuted(model_path)?;
     let model = match Model::new(&tensors) {
         Ok(model) => model,
@@ -1205,10 +1214,6 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         molecule
             .properties
             .push((String::from("MACE_forces"), Property::Real(forces_out)));
-
-        let molecules = vec![molecule.clone()];
-
-        write_xyz_file(&molecules, output_path)?;
 
         // Implementation done!!! :D
 
