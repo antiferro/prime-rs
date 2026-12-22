@@ -1,3 +1,6 @@
 .venv
 Cargo.lock
 target
+test/*
+!test/main.py
+!test/requirements.txt
