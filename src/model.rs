@@ -13,107 +13,120 @@ fn get_tensor(model: &mut HashMap<String, Tensor>, key: &str) -> Result<Tensor, 
 
 pub struct Interaction {
     // [16384*num_model_atoms (1458176)]
-    pub skip_tp_weight: Tensor,
+    pub skip_tp_weight: EagerTensor,
 
-    pub linear_up_weight: Tensor,
+    pub linear_up_weight: EagerTensor,
 
-    pub conv_tp_weights_layer0_weight: Tensor,
-    pub conv_tp_weights_layer1_weight: Tensor,
-    pub conv_tp_weights_layer2_weight: Tensor,
-    pub conv_tp_weights_layer3_weight: Tensor,
+    pub conv_tp_weights_layer0_weight: EagerTensor,
+    pub conv_tp_weights_layer1_weight: EagerTensor,
+    pub conv_tp_weights_layer2_weight: EagerTensor,
+    pub conv_tp_weights_layer3_weight: EagerTensor,
 
     // [65536]
-    pub linear_weight: Tensor,
+    pub linear_weight: EagerTensor,
 
     // []
-    pub avg_num_neighbors: Tensor,
+    pub avg_num_neighbors: EagerTensor,
 }
 
 impl Interaction {
-    // #[rustfmt::skip]
     fn new(
         tensors: &mut HashMap<String, Tensor>,
         i: usize,
-        _runtime: &Arc<EagerRuntime>,
+        runtime: &Arc<EagerRuntime>,
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
-            skip_tp_weight: get_tensor(tensors, &format!("interactions.{i}.skip_tp.weight"))?,
-            linear_up_weight: get_tensor(tensors, &format!("interactions.{i}.linear_up.weight"))?,
-            conv_tp_weights_layer0_weight: get_tensor(
+            skip_tp_weight: runtime.constant_from(get_tensor(
+                tensors,
+                &format!("interactions.{i}.skip_tp.weight"),
+            )?)?,
+            linear_up_weight: runtime.constant_from(get_tensor(
+                tensors,
+                &format!("interactions.{i}.linear_up.weight"),
+            )?)?,
+            conv_tp_weights_layer0_weight: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("interactions.{i}.conv_tp_weights.layer0.weight"),
-            )?,
-            conv_tp_weights_layer1_weight: get_tensor(
+            )?)?,
+            conv_tp_weights_layer1_weight: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("interactions.{i}.conv_tp_weights.layer1.weight"),
-            )?,
-            conv_tp_weights_layer2_weight: get_tensor(
+            )?)?,
+            conv_tp_weights_layer2_weight: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("interactions.{i}.conv_tp_weights.layer2.weight"),
-            )?,
-            conv_tp_weights_layer3_weight: get_tensor(
+            )?)?,
+            conv_tp_weights_layer3_weight: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("interactions.{i}.conv_tp_weights.layer3.weight"),
-            )?,
-            linear_weight: get_tensor(tensors, &format!("interactions.{i}.linear.weight"))?,
-            avg_num_neighbors: get_tensor(tensors, &format!("interactions.{i}.avg_num_neighbors"))?,
+            )?)?,
+            linear_weight: runtime.constant_from(get_tensor(
+                tensors,
+                &format!("interactions.{i}.linear.weight"),
+            )?)?,
+            avg_num_neighbors: runtime.constant_from(get_tensor(
+                tensors,
+                &format!("interactions.{i}.avg_num_neighbors"),
+            )?)?,
         })
     }
 }
 
 pub struct Product {
     // 2D [num_a, 16] for i==1
-    pub symmetric_contractions_contractions_0_u_matrix_1: Tensor,
+    pub symmetric_contractions_contractions_0_u_matrix_1: EagerTensor,
 
     // 3D [num_a, 16, 16] for i==0 (colmaj)
-    pub symmetric_contractions_contractions_0_u_matrix_2: Tensor,
+    pub symmetric_contractions_contractions_0_u_matrix_2: EagerTensor,
 
-    pub symmetric_contractions_contractions_0_u_matrix_3: Tensor,
+    pub symmetric_contractions_contractions_0_u_matrix_3: EagerTensor,
 
-    pub symmetric_contractions_contractions_0_weights_max: Tensor,
-
-    // ~weight
-    pub symmetric_contractions_contractions_0_weights_0: Tensor,
+    pub symmetric_contractions_contractions_0_weights_max: EagerTensor,
 
     // ~weight
-    pub symmetric_contractions_contractions_0_weights_1: Tensor,
+    pub symmetric_contractions_contractions_0_weights_0: EagerTensor,
 
-    pub linear_weight: Tensor,
+    // ~weight
+    pub symmetric_contractions_contractions_0_weights_1: EagerTensor,
+
+    pub linear_weight: EagerTensor,
 }
 
 impl Product {
-    // #[rustfmt::skip]
     fn new(
         tensors: &mut HashMap<String, Tensor>,
         i: usize,
-        _runtime: &Arc<EagerRuntime>,
+        runtime: &Arc<EagerRuntime>,
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
-            symmetric_contractions_contractions_0_u_matrix_1: get_tensor(
+            symmetric_contractions_contractions_0_u_matrix_1: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_1"),
-            )?,
-            symmetric_contractions_contractions_0_u_matrix_2: get_tensor(
+            )?)?,
+            symmetric_contractions_contractions_0_u_matrix_2: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_2"),
-            )?,
-            symmetric_contractions_contractions_0_u_matrix_3: get_tensor(
+            )?)?,
+            symmetric_contractions_contractions_0_u_matrix_3: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_3"),
+            )?)?,
+            symmetric_contractions_contractions_0_weights_max: runtime.constant_from(
+                get_tensor(
+                    tensors,
+                    &format!("products.{i}.symmetric_contractions.contractions.0.weights_max"),
+                )?,
             )?,
-            symmetric_contractions_contractions_0_weights_max: get_tensor(
-                tensors,
-                &format!("products.{i}.symmetric_contractions.contractions.0.weights_max"),
-            )?,
-            symmetric_contractions_contractions_0_weights_0: get_tensor(
+            symmetric_contractions_contractions_0_weights_0: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("products.{i}.symmetric_contractions.contractions.0.weights.0"),
-            )?,
-            symmetric_contractions_contractions_0_weights_1: get_tensor(
+            )?)?,
+            symmetric_contractions_contractions_0_weights_1: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("products.{i}.symmetric_contractions.contractions.0.weights.1"),
-            )?,
-            linear_weight: get_tensor(tensors, &format!("products.{i}.linear.weight"))?,
+            )?)?,
+            linear_weight: runtime
+                .constant_from(get_tensor(tensors, &format!("products.{i}.linear.weight"))?)?,
         })
     }
 }
