@@ -39,20 +39,53 @@ impl Molecule {
         };
         let num_atoms: usize = line.trim().parse()?;
 
-        let e = lines.next().ok_or("unexpected end of file")??;
+        let comment_line = lines.next().ok_or("unexpected end of file")??;
+        let is_extended_xyz = regex!(
+            r#"(?x)
+            ^
+            (?:
+                \s*
+                (?:                   # Key
+                    "(?:[^"\\]|\\.)*" # Quoted string
+                |
+                    [^\ ="\[\]{}\\]*  # Unquoted string
+                )
+                =
+                (?:                   # Value
+                    "(?:[^"\\]|\\.)*" # Quoted string
+                |
+                    [^\ ="\[\]{}\\]*  # Quoted string
+                )
+                \s*
+            )*
+            $
+            "#
+        )
+        .is_match(&comment_line);
 
         let mut key_value_pairs_ = Vec::new();
         let mut a: Option<Vec<(String, usize, Property)>> = None;
 
-        if regex!(r#"^(?:\s*(?:"(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)=(?:"(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)\s*)*$"#).is_match(&e) {
-            // extexyz
-
-            let d =
-                regex!(r#"("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)=("(?:[^"\\]|\\.)*"|[^ ="\[\]{}\\]*)\s*"#)
-                    .captures_iter(&e);
+        if is_extended_xyz {
+            let pairs = regex!(
+                r#"(?x)
+                (?<key>               # Key
+                    "(?:[^"\\]|\\.)*" # Quoted string
+                |
+                    [^\ ="\[\]{}\\]*  # Unquoted string
+                )
+                =
+                (?<value>             # Value
+                    "(?:[^"\\]|\\.)*" # Quoted string
+                |
+                    [^\ ="\[\]{}\\]*  # Quoted string
+                )
+                "#
+            )
+            .captures_iter(&comment_line);
 
             let mut key_value_pairs = Vec::new();
-            for m in d {
+            for m in pairs {
                 let key = String::from(m.get(1).unwrap().as_str());
                 let mut value = String::from(m.get(2).unwrap().as_str());
 
@@ -96,9 +129,7 @@ impl Molecule {
             }
         } else {
             // xyz
-            key_value_pairs_.push(
-                (String::from("comment"), e),
-            );
+            key_value_pairs_.push((String::from("comment"), comment_line));
             a = None;
         }
 
