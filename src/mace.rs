@@ -90,9 +90,23 @@ pub fn evaluate(
         // TODO: Expand the table.
         let element_to_atomic_number = HashMap::<String, i64>::from([
             (String::from("H"), 1),
+            (String::from("He"), 2),
+            (String::from("Li"), 3),
+            (String::from("Be"), 4),
+            (String::from("B"), 5),
             (String::from("C"), 6),
             (String::from("N"), 7),
             (String::from("O"), 8),
+            (String::from("F"), 9),
+            (String::from("Ne"), 10),
+            (String::from("Na"), 11),
+            (String::from("Mg"), 12),
+            (String::from("Al"), 13),
+            (String::from("Si"), 14),
+            (String::from("P"), 15),
+            (String::from("S"), 16),
+            (String::from("Cl"), 17),
+            (String::from("Ar"), 18),
         ]);
 
         let mut colmaj = Vec::new();

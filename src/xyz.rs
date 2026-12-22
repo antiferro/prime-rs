@@ -39,6 +39,8 @@ pub enum Property {
     String(Vec<String>), // S
 }
 
+// Technically, content in an .xyz doesn’t have to be molecules.
+// .xyz can contain crystals or any atom configurations.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Molecule {
     pub num_atoms: usize,
