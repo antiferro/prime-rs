@@ -5,6 +5,27 @@ use std::path::Path;
 
 use regex::regex;
 
+pub fn read_xyz_file(path: &Path) -> Result<Vec<Molecule>, Box<dyn Error>> {
+    let mut file = File::open(path)?;
+
+    let mut molecules = Vec::new();
+    loop {
+        match Molecule::from_buf(&mut file)? {
+            None => break,
+            Some(molecule) => molecules.push(molecule),
+        }
+    }
+    Ok(molecules)
+}
+
+pub fn write_xyz_file(molecules: &Vec<Molecule>, path: &Path) -> Result<(), Box<dyn Error>> {
+    let mut file = File::create(path)?;
+    for molecule in molecules {
+        molecule.to_buf(&mut file)?;
+    }
+    Ok(())
+}
+
 // I referred this documentation for the Extended XYZ format:
 // https://www.ovito.org/docs/current/reference/file_formats/input/xyz.html#extended-xyz-format
 
@@ -17,18 +38,13 @@ pub enum Property {
     String(Vec<String>), // S
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Molecule {
     pub num_atoms: usize,
     pub key_value_pairs: Vec<(String, String)>,
     pub properties: Vec<(String, Property)>,
 }
 impl Molecule {
-    pub fn from_file(path: &Path) -> Result<Self, Box<dyn Error>> {
-        let mut file = File::open(path)?;
-        Ok(Self::from_buf(&mut file)?.unwrap())
-    }
-
     fn from_buf<T: Read>(buf: &mut T) -> Result<Option<Self>, Box<dyn Error>> {
         let reader = BufReader::new(buf);
         let mut lines = reader.lines();
@@ -163,12 +179,6 @@ impl Molecule {
             key_value_pairs,
             properties,
         }))
-    }
-
-    pub fn to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
-        let mut file = File::create(path)?;
-        self.to_buf(&mut file)?;
-        Ok(())
     }
 
     fn to_buf<T: Write>(&self, buf: &mut T) -> Result<(), Box<dyn Error>> {

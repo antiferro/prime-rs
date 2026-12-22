@@ -15,7 +15,7 @@ use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor
 use tenferro_tensor::DType;
 
 use loader::{Interaction, Model, Product};
-use xyz::{Molecule, Property};
+use xyz::{Property, read_xyz_file, write_xyz_file};
 
 // These magic numbers are obtained by putting `self._compiled_main.code` in e3nn's source code
 // with mace-mp-0a-small.model as the model.
@@ -83,7 +83,9 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         molecules[0].clone()
     };
     */
-    let mut molecule = Molecule::from_file(input_path)?;
+
+    let mut molecules = read_xyz_file(input_path)?;
+    let molecule = &mut molecules[0];
 
     let tensors = antiferro_safetensors::load_safetensors_permuted(model_path)?;
     let model = match Model::new(&tensors) {
@@ -1203,7 +1205,10 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         molecule
             .properties
             .push((String::from("MACE_forces"), Property::Real(forces_out)));
-        molecule.to_file(output_path)?;
+
+        let molecules = vec![molecule.clone()];
+
+        write_xyz_file(&molecules, output_path)?;
 
         // Implementation done!!! :D
 
