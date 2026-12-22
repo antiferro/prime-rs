@@ -8,12 +8,6 @@ use regex::regex;
 // I referred this documentation for the Extended XYZ format:
 // https://www.ovito.org/docs/current/reference/file_formats/input/xyz.html#extended-xyz-format
 
-#[derive(Debug)]
-pub enum ReadError {
-    EofError,
-    Error(Box<dyn Error>),
-}
-
 // .xyz stores properties in the left-to-right columns then top-to-bottom lines manner.
 // `num_atoms` and `Vec::len` implicitly suggest the numbers of columns.
 // Integer (I) and logical (L) are not supported here.
@@ -32,23 +26,20 @@ pub struct Molecule {
 impl Molecule {
     pub fn from_file(path: &Path) -> Result<Self, Box<dyn Error>> {
         let mut file = File::open(path)?;
-        Ok(Self::from_buf(&mut file).unwrap().unwrap())
+        Ok(Self::from_buf(&mut file)?.unwrap())
     }
 
-    fn from_buf<T: Read>(buf: &mut T) -> Result<Option<Self>, ReadError> {
+    fn from_buf<T: Read>(buf: &mut T) -> Result<Option<Self>, Box<dyn Error>> {
         let reader = BufReader::new(buf);
         let mut lines = reader.lines();
 
-        let line = lines
-            .next()
-            .ok_or(ReadError::EofError)?
-            .or_else(|err| Err(ReadError::Error(Box::new(err))))?;
+        let line = match lines.next() {
+            None => return Ok(None),
+            Some(line) => line?,
+        };
+        let num_atoms: usize = line.trim().parse()?;
 
-        println!("{line:?}");
-
-        let num_atoms: usize = line.trim().parse().unwrap();
-
-        let e = lines.next().unwrap().unwrap();
+        let e = lines.next().ok_or("unexpected end of file")??;
 
         let mut key_value_pairs_ = Vec::new();
         let mut a: Option<Vec<(String, usize, Property)>> = None;
@@ -118,7 +109,7 @@ impl Molecule {
         let mut a = a.unwrap_or(a_default);
 
         for _ in 0..num_atoms {
-            let line = lines.next().unwrap().unwrap();
+            let line = lines.next().ok_or("unexpected end of file")??;
             let line = line.trim();
             let mut split = line.split_whitespace();
 
