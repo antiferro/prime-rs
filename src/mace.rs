@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::error::Error;
-use std::iter::zip;
 use std::sync::Arc;
 
 use tenferro_ad::{EagerRuntime, EagerTensor};
@@ -9,7 +8,7 @@ use tenferro_einsum::EagerEinsumOps;
 use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
-use crate::model::{Interaction, Model, Product};
+use crate::model::{Layer, Model};
 use crate::xyz::{Molecule, Property};
 
 // These magic numbers are obtained by putting `self._compiled_main.code` in e3nn's source code
@@ -687,12 +686,12 @@ pub fn evaluate(
 
     // let mut e_node_feats_ = e_node_feats;
 
-    for (interaction, product) in zip(&model.interactions, &model.products) {
+    for layer in model.layers.iter() {
         // The second term of the RHS of Eq. (12) in the paper
         let e_sc = calculate_sc(
             &e_node_feats,
             &e_node_attrs,
-            interaction,
+            layer,
             model,
             engine,
             num_k,
@@ -706,7 +705,7 @@ pub fn evaluate(
             num_e,
             &e_edge_attrs,
             num_i,
-            interaction,
+            layer,
             num_k,
             &edge_index_origin,
             &edge_index_target,
@@ -723,7 +722,7 @@ pub fn evaluate(
             engine,
             num_k,
             &e_sc,
-            product,
+            layer,
             runtime,
         )?;
 
@@ -1207,7 +1206,7 @@ fn calculate_product(
     engine: &mut CpuEngine,
     num_k: usize,
     e_sc: &EagerTensor,
-    product: &Product,
+    layer: &Layer,
     runtime: &Arc<EagerRuntime>,
 ) -> Result<EagerTensor, Box<dyn Error>> {
     // ---- port self.symmetric_contractions ----
@@ -1236,9 +1235,9 @@ fn calculate_product(
 
         let c_tensor = s.einsum(
             &[
-                &product.symmetric_contractions_contractions_0_u_matrix_3, // [23, 16, 16, 16]
-                &product.symmetric_contractions_contractions_0_weights_max, // [num_k, 23, num_z]
-                e_node_attrs,                                              // [num_z, num_i]
+                &layer.symmetric_contractions_contractions_0_u_matrix_3, // [23, 16, 16, 16]
+                &layer.symmetric_contractions_contractions_0_weights_max, // [num_k, 23, num_z]
+                e_node_attrs,                                            // [num_z, num_i]
             ],
             "ηαβγ,kηz,zi->αβγki",
         )?;
@@ -1267,9 +1266,9 @@ fn calculate_product(
 
         let c_tensor = s.einsum(
             &[
-                &product.symmetric_contractions_contractions_0_u_matrix_2, // [4, 16, 16]
-                &product.symmetric_contractions_contractions_0_weights_0,  // [num_k, 4, num_z]
-                e_node_attrs,                                              // [num_z, num_i]
+                &layer.symmetric_contractions_contractions_0_u_matrix_2, // [4, 16, 16]
+                &layer.symmetric_contractions_contractions_0_weights_0,  // [num_k, 4, num_z]
+                e_node_attrs,                                            // [num_z, num_i]
             ],
             "ηαβ,kηz,zi->αβki",
         )?;
@@ -1293,9 +1292,9 @@ fn calculate_product(
 
         let c_tensor = s.einsum(
             &[
-                &product.symmetric_contractions_contractions_0_u_matrix_1, // [1, 16]
-                &product.symmetric_contractions_contractions_0_weights_1,  // [num_k, 1, num_z]
-                e_node_attrs,                                              // [num_z, num_i]
+                &layer.symmetric_contractions_contractions_0_u_matrix_1, // [1, 16]
+                &layer.symmetric_contractions_contractions_0_weights_1,  // [num_k, 1, num_z]
+                e_node_attrs,                                            // [num_z, num_i]
             ],
             "ηα,kηz,zi->αki",
         )?;
@@ -1327,7 +1326,7 @@ fn calculate_product(
         // W_(k L, ~k) in the paper
         // product.linear_weight
 
-        let weight = s.reshape(&product.linear_weight, [num_k, num_k])?;
+        let weight = s.reshape(&layer.product_linear_weight, [num_k, num_k])?;
 
         let a = s.scale_real(&e_node_feats, MAGIC_8838)?; // [num_k, num_i]
 
@@ -1344,7 +1343,7 @@ fn calculate_product(
 fn calculate_sc(
     e_node_feats: &EagerTensor,
     e_node_attrs: &EagerTensor,
-    interaction: &Interaction,
+    layer: &Layer,
     model: &Model,
     engine: &mut CpuEngine,
     num_k: usize,
@@ -1391,7 +1390,7 @@ fn calculate_sc(
     //
 
     let e_z = runtime.with_eager_session(engine, |s| {
-        let skip_tp_weight = s.reshape(&interaction.skip_tp_weight, [num_k, model.num_z, num_k])?;
+        let skip_tp_weight = s.reshape(&layer.skip_tp_weight, [num_k, model.num_z, num_k])?;
 
         let mul = s.scale_real(e_node_attrs, MAGIC_9369)?; // [num_z, num_i]
 
@@ -1427,7 +1426,7 @@ fn calculate_interaction(
     num_e: usize,
     e_edge_attrs: &EagerTensor,
     num_i: usize,
-    interaction: &Interaction,
+    layer: &Layer,
     num_k: usize,
     edge_index_origin: &Tensor,
     edge_index_target: &Tensor,
@@ -1441,7 +1440,7 @@ fn calculate_interaction(
     // update node_feats
 
     let e_node_feats = runtime.with_eager_session(engine, |s| {
-        let weight = s.reshape(&interaction.linear_up_weight, [num_k, num_k])?;
+        let weight = s.reshape(&layer.linear_up_weight, [num_k, num_k])?;
 
         let a = s.scale_real(e_node_feats, MAGIC_8838)?; // [num_k, num_i]
 
@@ -1470,25 +1469,25 @@ fn calculate_interaction(
     // 7. x = x @ w3
     // (no last activation because of the if conditions)
 
-    let num_0 = interaction
+    let num_0 = layer
         .conv_tp_weights_layer0_weight
         .tensor_read()
         .as_tensor()
         .unwrap()
         .shape()[1]; // = num_n
-    let num_1 = interaction
+    let num_1 = layer
         .conv_tp_weights_layer1_weight
         .tensor_read()
         .as_tensor()
         .unwrap()
         .shape()[1];
-    let num_2 = interaction
+    let num_2 = layer
         .conv_tp_weights_layer2_weight
         .tensor_read()
         .as_tensor()
         .unwrap()
         .shape()[1];
-    let num_3 = interaction
+    let num_3 = layer
         .conv_tp_weights_layer3_weight
         .tensor_read()
         .as_tensor()
@@ -1499,25 +1498,25 @@ fn calculate_interaction(
     // `/ (self.h_in * self.var_in)**0.5`
     let e_w0 = runtime.with_eager_session(engine, |session| {
         session.scale_real(
-            &interaction.conv_tp_weights_layer0_weight,
+            &layer.conv_tp_weights_layer0_weight,
             1.0f64 / (num_0 as f64).sqrt(),
         )
     })?;
     let e_w1 = runtime.with_eager_session(engine, |session| {
         session.scale_real(
-            &interaction.conv_tp_weights_layer1_weight,
+            &layer.conv_tp_weights_layer1_weight,
             1.0f64 / (num_1 as f64).sqrt(),
         )
     })?;
     let e_w2 = runtime.with_eager_session(engine, |session| {
         session.scale_real(
-            &interaction.conv_tp_weights_layer2_weight,
+            &layer.conv_tp_weights_layer2_weight,
             1.0f64 / (num_2 as f64).sqrt(),
         )
     })?;
     let e_w3 = runtime.with_eager_session(engine, |session| {
         session.scale_real(
-            &interaction.conv_tp_weights_layer3_weight,
+            &layer.conv_tp_weights_layer3_weight,
             1.0f64 / (num_3 as f64).sqrt(),
         )
     })?;
@@ -1886,7 +1885,7 @@ fn calculate_interaction(
         // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook
 
         let b0 = s.slice(
-            &interaction.linear_weight,
+            &layer.interaction_linear_weight,
             SliceConfig {
                 starts: vec![0],
                 limits: vec![num_k * num_k],
@@ -1896,7 +1895,7 @@ fn calculate_interaction(
         let b0 = s.reshape(&b0, [num_k, num_k])?;
 
         let b1 = s.slice(
-            &interaction.linear_weight,
+            &layer.interaction_linear_weight,
             SliceConfig {
                 starts: vec![num_k * num_k],
                 limits: vec![num_k * num_k * 2],
@@ -1906,7 +1905,7 @@ fn calculate_interaction(
         let b1 = s.reshape(&b1, [num_k, num_k])?;
 
         let b2 = s.slice(
-            &interaction.linear_weight,
+            &layer.interaction_linear_weight,
             SliceConfig {
                 starts: vec![num_k * num_k * 2],
                 limits: vec![num_k * num_k * 3],
@@ -1916,7 +1915,7 @@ fn calculate_interaction(
         let b2 = s.reshape(&b2, [num_k, num_k])?;
 
         let b3 = s.slice(
-            &interaction.linear_weight,
+            &layer.interaction_linear_weight,
             SliceConfig {
                 starts: vec![num_k * num_k * 3],
                 limits: vec![num_k * num_k * 4],
@@ -1951,7 +1950,7 @@ fn calculate_interaction(
 
         let y = s.concatenate(&[&x0, &x1, &x2, &x3], 0)?;
 
-        s.div(&y, &interaction.avg_num_neighbors) // [16, num_k, num_i]
+        s.div(&y, &layer.avg_num_neighbors) // [16, num_k, num_i]
     })?;
 
     /*

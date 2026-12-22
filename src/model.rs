@@ -11,7 +11,7 @@ fn get_tensor(model: &mut HashMap<String, Tensor>, key: &str) -> Result<Tensor, 
         .ok_or(format!("{key} is missing from .safetensors"))?)
 }
 
-pub struct Interaction {
+pub struct Layer {
     // [16384*num_model_atoms (1458176)]
     pub skip_tp_weight: EagerTensor,
 
@@ -23,13 +23,30 @@ pub struct Interaction {
     pub conv_tp_weights_layer3_weight: EagerTensor,
 
     // [65536]
-    pub linear_weight: EagerTensor,
+    pub interaction_linear_weight: EagerTensor,
 
     // []
     pub avg_num_neighbors: EagerTensor,
-}
 
-impl Interaction {
+    // 2D [num_a, 16] for i==1
+    pub symmetric_contractions_contractions_0_u_matrix_1: EagerTensor,
+
+    // 3D [num_a, 16, 16] for i==0 (colmaj)
+    pub symmetric_contractions_contractions_0_u_matrix_2: EagerTensor,
+
+    pub symmetric_contractions_contractions_0_u_matrix_3: EagerTensor,
+
+    pub symmetric_contractions_contractions_0_weights_max: EagerTensor,
+
+    // ~weight
+    pub symmetric_contractions_contractions_0_weights_0: EagerTensor,
+
+    // ~weight
+    pub symmetric_contractions_contractions_0_weights_1: EagerTensor,
+
+    pub product_linear_weight: EagerTensor,
+}
+impl Layer {
     fn new(
         tensors: &mut HashMap<String, Tensor>,
         i: usize,
@@ -60,7 +77,7 @@ impl Interaction {
                 tensors,
                 &format!("interactions.{i}.conv_tp_weights.layer3.weight"),
             )?)?,
-            linear_weight: runtime.constant_from(get_tensor(
+            interaction_linear_weight: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("interactions.{i}.linear.weight"),
             )?)?,
@@ -68,37 +85,6 @@ impl Interaction {
                 tensors,
                 &format!("interactions.{i}.avg_num_neighbors"),
             )?)?,
-        })
-    }
-}
-
-pub struct Product {
-    // 2D [num_a, 16] for i==1
-    pub symmetric_contractions_contractions_0_u_matrix_1: EagerTensor,
-
-    // 3D [num_a, 16, 16] for i==0 (colmaj)
-    pub symmetric_contractions_contractions_0_u_matrix_2: EagerTensor,
-
-    pub symmetric_contractions_contractions_0_u_matrix_3: EagerTensor,
-
-    pub symmetric_contractions_contractions_0_weights_max: EagerTensor,
-
-    // ~weight
-    pub symmetric_contractions_contractions_0_weights_0: EagerTensor,
-
-    // ~weight
-    pub symmetric_contractions_contractions_0_weights_1: EagerTensor,
-
-    pub linear_weight: EagerTensor,
-}
-
-impl Product {
-    fn new(
-        tensors: &mut HashMap<String, Tensor>,
-        i: usize,
-        runtime: &Arc<EagerRuntime>,
-    ) -> Result<Self, Box<dyn Error>> {
-        Ok(Self {
             symmetric_contractions_contractions_0_u_matrix_1: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_1"),
@@ -125,7 +111,7 @@ impl Product {
                 tensors,
                 &format!("products.{i}.symmetric_contractions.contractions.0.weights.1"),
             )?)?,
-            linear_weight: runtime
+            product_linear_weight: runtime
                 .constant_from(get_tensor(tensors, &format!("products.{i}.linear.weight"))?)?,
         })
     }
@@ -147,8 +133,7 @@ pub struct Model {
     // [num_nodes*num_model_atoms]
     pub node_embedding_linear_weight: EagerTensor,
 
-    pub interactions: Vec<Interaction>,
-    pub products: Vec<Product>,
+    pub layers: Vec<Layer>,
 
     // [128]
     pub readouts_0_linear_weight: EagerTensor,
@@ -171,18 +156,15 @@ pub struct Model {
 
     pub num_z: usize, // N_elements in the paper
 }
-
 impl Model {
     pub fn new(
         tensors: &mut HashMap<String, Tensor>,
         runtime: &Arc<EagerRuntime>,
     ) -> Result<Self, Box<dyn Error>> {
-        let mut interactions = Vec::new();
-        let mut products = Vec::new();
+        let mut layers = Vec::new();
         let num_interactions = *get_tensor(tensors, "num_interactions")?.get::<i64>(&[])? as usize;
         for i in 0..num_interactions {
-            interactions.push(Interaction::new(tensors, i, runtime)?);
-            products.push(Product::new(tensors, i, runtime)?);
+            layers.push(Layer::new(tensors, i, runtime)?);
         }
 
         let atomic_numbers = get_tensor(tensors, "atomic_numbers")?;
@@ -200,8 +182,7 @@ impl Model {
                 .constant_from(get_tensor(tensors, "atomic_energies_fn.atomic_energies")?)?,
             node_embedding_linear_weight: runtime
                 .constant_from(get_tensor(tensors, "node_embedding.linear.weight")?)?,
-            interactions,
-            products,
+            layers,
             readouts_0_linear_weight: runtime
                 .constant_from(get_tensor(tensors, "readouts.0.linear.weight")?)?,
             readouts_1_linear_1_weight: runtime
