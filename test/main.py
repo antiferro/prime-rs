@@ -15,6 +15,9 @@
 # - Compare the result with the oracles.
 #   If they match within an epsilon, cogratulations!
 
+from argparse import ArgumentParser
+from pathlib import Path
+
 from ase.collections import g2
 from ase.io import write
 from mace.calculators import mace_mp
@@ -23,7 +26,13 @@ import safetensors.torch
 
 
 def _main() -> None:
-    calc = mace_mp(model="small", default_dtype="float64")
+    parser = ArgumentParser()
+    parser.add_argument("model", type=Path)
+    args = parser.parse_args()
+
+    calc = mace_mp(model=args.model, default_dtype="float64")
+    # Use this method instead of
+    # listing all safe-globals.
     model = calc.models[0]
 
     tensors = dict(model.named_parameters()) | dict(model.named_buffers())
