@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::error::Error;
+use std::sync::Arc;
 
+use tenferro_ad::EagerRuntime;
 use tenferro_runtime::Tensor;
 
 fn get_tensor<'a>(
@@ -9,7 +11,7 @@ fn get_tensor<'a>(
 ) -> Result<&'a Tensor, Box<dyn Error>> {
     Ok(model
         .get(key)
-        .ok_or(format!("{key} is missing from model.safetensors"))?)
+        .ok_or(format!("{key} is missing from .safetensors"))?)
 }
 
 pub struct Interaction<'a> {
@@ -31,17 +33,33 @@ pub struct Interaction<'a> {
 }
 
 impl<'a> Interaction<'a> {
-    #[rustfmt::skip]
-    fn new(tensors: &'a HashMap<String, Tensor>, i: usize) -> Result<Self, Box<dyn Error>> {
+    // #[rustfmt::skip]
+    fn new(
+        tensors: &'a HashMap<String, Tensor>,
+        i: usize,
+        _runtime: &'a Arc<EagerRuntime>,
+    ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
-            skip_tp_weight:                get_tensor(tensors, &format!("interactions.{i}.skip_tp.weight"               ))?,
-            linear_up_weight:              get_tensor(tensors, &format!("interactions.{i}.linear_up.weight"             ))?,
-            conv_tp_weights_layer0_weight: get_tensor(tensors, &format!("interactions.{i}.conv_tp_weights.layer0.weight"))?,
-            conv_tp_weights_layer1_weight: get_tensor(tensors, &format!("interactions.{i}.conv_tp_weights.layer1.weight"))?,
-            conv_tp_weights_layer2_weight: get_tensor(tensors, &format!("interactions.{i}.conv_tp_weights.layer2.weight"))?,
-            conv_tp_weights_layer3_weight: get_tensor(tensors, &format!("interactions.{i}.conv_tp_weights.layer3.weight"))?,
-            linear_weight:                 get_tensor(tensors, &format!("interactions.{i}.linear.weight"                ))?,
-            avg_num_neighbors:             get_tensor(tensors, &format!("interactions.{i}.avg_num_neighbors"            ))?,
+            skip_tp_weight: get_tensor(tensors, &format!("interactions.{i}.skip_tp.weight"))?,
+            linear_up_weight: get_tensor(tensors, &format!("interactions.{i}.linear_up.weight"))?,
+            conv_tp_weights_layer0_weight: get_tensor(
+                tensors,
+                &format!("interactions.{i}.conv_tp_weights.layer0.weight"),
+            )?,
+            conv_tp_weights_layer1_weight: get_tensor(
+                tensors,
+                &format!("interactions.{i}.conv_tp_weights.layer1.weight"),
+            )?,
+            conv_tp_weights_layer2_weight: get_tensor(
+                tensors,
+                &format!("interactions.{i}.conv_tp_weights.layer2.weight"),
+            )?,
+            conv_tp_weights_layer3_weight: get_tensor(
+                tensors,
+                &format!("interactions.{i}.conv_tp_weights.layer3.weight"),
+            )?,
+            linear_weight: get_tensor(tensors, &format!("interactions.{i}.linear.weight"))?,
+            avg_num_neighbors: get_tensor(tensors, &format!("interactions.{i}.avg_num_neighbors"))?,
         })
     }
 }
@@ -67,16 +85,38 @@ pub struct Product<'a> {
 }
 
 impl<'a> Product<'a> {
-    #[rustfmt::skip]
-    fn new(tensors: &'a HashMap<String, Tensor>, i: usize) -> Result<Self, Box<dyn Error>> {
+    // #[rustfmt::skip]
+    fn new(
+        tensors: &'a HashMap<String, Tensor>,
+        i: usize,
+        _runtime: &'a Arc<EagerRuntime>,
+    ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
-            symmetric_contractions_contractions_0_u_matrix_1:  get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_1" ))?,
-            symmetric_contractions_contractions_0_u_matrix_2:  get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_2" ))?,
-            symmetric_contractions_contractions_0_u_matrix_3:  get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_3" ))?,
-            symmetric_contractions_contractions_0_weights_max: get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.weights_max"))?,
-            symmetric_contractions_contractions_0_weights_0:   get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.weights.0"  ))?,
-            symmetric_contractions_contractions_0_weights_1:   get_tensor(tensors, &format!("products.{i}.symmetric_contractions.contractions.0.weights.1"  ))?,
-            linear_weight:                                     get_tensor(tensors, &format!("products.{i}.linear.weight"                                    ))?,
+            symmetric_contractions_contractions_0_u_matrix_1: get_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_1"),
+            )?,
+            symmetric_contractions_contractions_0_u_matrix_2: get_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_2"),
+            )?,
+            symmetric_contractions_contractions_0_u_matrix_3: get_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.0.U_matrix_3"),
+            )?,
+            symmetric_contractions_contractions_0_weights_max: get_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.0.weights_max"),
+            )?,
+            symmetric_contractions_contractions_0_weights_0: get_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.0.weights.0"),
+            )?,
+            symmetric_contractions_contractions_0_weights_1: get_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.0.weights.1"),
+            )?,
+            linear_weight: get_tensor(tensors, &format!("products.{i}.linear.weight"))?,
         })
     }
 }
@@ -123,13 +163,16 @@ pub struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
-    pub fn new(tensors: &'a HashMap<String, Tensor>) -> Result<Self, Box<dyn Error>> {
+    pub fn new(
+        tensors: &'a HashMap<String, Tensor>,
+        runtime: &'a Arc<EagerRuntime>,
+    ) -> Result<Self, Box<dyn Error>> {
         let mut interactions = Vec::new();
         let mut products = Vec::new();
         let num_interactions = *get_tensor(tensors, "num_interactions")?.get::<i64>(&[])? as usize;
         for i in 0..num_interactions {
-            interactions.push(Interaction::new(tensors, i)?);
-            products.push(Product::new(tensors, i)?);
+            interactions.push(Interaction::new(tensors, i, runtime)?);
+            products.push(Product::new(tensors, i, runtime)?);
         }
 
         let atomic_numbers = get_tensor(tensors, "atomic_numbers")?;

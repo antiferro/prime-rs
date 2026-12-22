@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::iter::zip;
-use std::path::Path;
-use std::process::exit;
 use std::sync::Arc;
 
 use tenferro_ad::{EagerRuntime, EagerTensor};
@@ -11,7 +9,7 @@ use tenferro_einsum::{EagerEinsumOps, EinsumOps};
 use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
-use crate::loader::{Interaction, Model, Product};
+use crate::model::{Interaction, Model, Product};
 use crate::xyz::{Molecule, Property};
 
 // These magic numbers are obtained by putting `self._compiled_main.code` in e3nn's source code
@@ -36,20 +34,10 @@ const MAGIC_1679: f64 = 1.679_176_792_398_941_8;
 
 pub fn evaluate(
     molecule: &mut Molecule,
-    model_path: &Path,
     runtime: &Arc<EagerRuntime>,
+    model: &Model,
     engine: &mut CpuEngine,
 ) -> Result<(), Box<dyn Error>> {
-    let tensors = antiferro_safetensors::load_safetensors_permuted(model_path)?;
-    let model = match Model::new(&tensors) {
-        Ok(model) => model,
-        Err(err) => {
-            eprintln!("Sorry, an error occured while loading the model.");
-            eprintln!("{err:?}");
-            exit(1);
-        }
-    };
-
     /*
     print!("\x1b[91m");
     for (name, tensor) in &model {
@@ -702,7 +690,7 @@ pub fn evaluate(
             &e_node_feats,
             &e_node_attrs,
             interaction,
-            &model,
+            model,
             engine,
             num_k,
             runtime,

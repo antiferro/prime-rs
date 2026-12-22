@@ -1,15 +1,20 @@
-mod loader;
 mod mace;
+mod model;
 mod xyz;
 
+use std::collections::HashMap;
+use std::error::Error;
 use std::path::Path;
 use std::process::exit;
 
+use antiferro_safetensors::load_safetensors_permuted;
 use tenferro_ad::EagerRuntime;
 use tenferro_cpu::CpuEngine;
+use tenferro_runtime::Tensor;
 
 use mace::evaluate;
-use xyz::{read_xyz_file, write_xyz_file};
+use model::Model;
+use xyz::{Molecule, read_xyz_file, write_xyz_file};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -37,6 +42,15 @@ fn main() {
     let input_path = Path::new(&args[2]);
     let output_path = Path::new(&args[3]);
 
+    let tensors = load_safetensors_permuted(model_path).unwrap_or_else(|err| {
+        eprintln!(
+            "Sorry, an error occured while reading from {}.",
+            model_path.to_string_lossy()
+        );
+        eprintln!("{err:?}");
+        exit(1);
+    });
+
     let mut molecules = read_xyz_file(input_path).unwrap_or_else(|err| {
         eprintln!(
             "Sorry, an error occured while reading from {}.",
@@ -46,19 +60,11 @@ fn main() {
         exit(1);
     });
 
-    let runtime = EagerRuntime::new().unwrap_or_else(|err| {
+    run(&mut molecules, tensors).unwrap_or_else(|err| {
         eprintln!("Sorry, an error occured during evaluation.");
         eprintln!("{err:?}");
         exit(1);
     });
-    let mut engine = CpuEngine::serial();
-    for molecule in molecules.iter_mut() {
-        evaluate(&mut *molecule, model_path, &runtime, &mut engine).unwrap_or_else(|err| {
-            eprintln!("Sorry, an error occured during evaluation.");
-            eprintln!("{err:?}");
-            exit(1);
-        });
-    }
 
     write_xyz_file(&molecules, output_path).unwrap_or_else(|err| {
         eprintln!(
@@ -68,4 +74,14 @@ fn main() {
         eprintln!("{err:?}");
         exit(1);
     });
+}
+
+fn run(molecules: &mut [Molecule], tensors: HashMap<String, Tensor>) -> Result<(), Box<dyn Error>> {
+    let runtime = EagerRuntime::new()?;
+    let model = Model::new(&tensors, &runtime)?;
+    let mut engine = CpuEngine::serial();
+    for molecule in molecules.iter_mut() {
+        evaluate(&mut *molecule, &runtime, &model, &mut engine)?;
+    }
+    Ok(())
 }
