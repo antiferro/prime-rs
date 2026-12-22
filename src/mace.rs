@@ -34,7 +34,12 @@ const MAGIC_2500: f64 = 2.5e-1;
 // and I'm not sure what's perticularly special with this number... [TODO]
 const MAGIC_1679: f64 = 1.679_176_792_398_941_8;
 
-pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dyn Error>> {
+pub fn evaluate(
+    molecule: &mut Molecule,
+    model_path: &Path,
+    runtime: &Arc<EagerRuntime>,
+    engine: &mut CpuEngine,
+) -> Result<(), Box<dyn Error>> {
     let tensors = antiferro_safetensors::load_safetensors_permuted(model_path)?;
     let model = match Model::new(&tensors) {
         Ok(model) => model,
@@ -68,9 +73,6 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     // `prepare_graph` returns tensors.
     // I guess not all of them are needed for every configuration.
     // I'll implement them when I found that they are needed.
-
-    let runtime = EagerRuntime::new()?;
-    let mut engine = CpuEngine::serial();
 
     // I'll port `node_e0`.
     // Needed tensors: `data["node_attrs"]`, `ctx.num_atoms_arange`, and `ctx.node_heads`.
@@ -153,11 +155,11 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     // (actually a colvec becomes a rowvec in PyTorch).
 
     /*
-    let node_e0 = [model.atomic_energies, &node_attrs].einsum("k,ki->i", &mut engine)?; // [num_i]; E^(0) in the paper
+    let node_e0 = [model.atomic_energies, &node_attrs].einsum("k,ki->i", engine)?; // [num_i]; E^(0) in the paper
     let e_node_e0 = runtime.constant_from(node_e0)?;
     */
 
-    let e_node_e0 = runtime.with_eager_session(&mut engine, |s| {
+    let e_node_e0 = runtime.with_eager_session(engine, |s| {
         let atomic_energies = s.constant_from(model.atomic_energies.duplicate()?)?;
         s.einsum(&[&atomic_energies, &e_node_attrs], "k,ki->i")
     })?;
@@ -169,8 +171,8 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
 
     // `scatter_sum` is defined in `mace/tools/scatter`.
 
-    // let e0 = [&node_e0].einsum("i->", &mut engine)?; // []
-    let e_e0 = runtime.with_eager_session(&mut engine, |s| s.einsum(&[&e_node_e0], "i->"))?; // [] // It can be rewritten with reduce sum
+    // let e0 = [&node_e0].einsum("i->", engine)?; // []
+    let e_e0 = runtime.with_eager_session(engine, |s| s.einsum(&[&e_node_e0], "i->"))?; // [] // It can be rewritten with reduce sum
     //let e_e0 = runtime.constant_from(e0)?;
 
     // TODO: At least for the config I'm testing (CH3OCOOCH3), e0 is just a sum of
@@ -298,11 +300,11 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     let node_feats = {
         let weight = model
             .node_embedding_linear_weight
-            .reshape(&[num_k, model.num_z], &mut engine)?; // [num_k, num_z] // ??? in the paper
+            .reshape(&[num_k, model.num_z], engine)?; // [num_k, num_z] // ??? in the paper
 
-        let a = node_attrs.scale_real(MAGIC_1059, &mut engine)?; // [num_z, num_i]
+        let a = node_attrs.scale_real(MAGIC_1059, engine)?; // [num_z, num_i]
 
-        [&a, &weight].einsum("ki,nk->ni", &mut engine)? // [num_k, num_i] // ??? in the paper
+        [&a, &weight].einsum("ki,nk->ni", engine)? // [num_k, num_i] // ??? in the paper
     };
     let mut e_node_feats = runtime.constant_from(node_feats.duplicate()?)?;
 
@@ -378,7 +380,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     let e_edge_index_target = runtime.constant_from(edge_index_target.duplicate()?)?;
 
     // What I've called "edge_index_origin" and "target" are called "sender" and "receiver" in mace-torch source code respectively.
-    let e_vectors = runtime.with_eager_session(&mut engine, |s| {
+    let e_vectors = runtime.with_eager_session(engine, |s| {
         // position_origin [num_e]
         // edge_index_origin_ [num_e] -> i
         // position [num_i]
@@ -416,13 +418,13 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     // vectors.print()?;
     // e_vectors.into_value()?.print()?; // ok
 
-    // runtime.with_eager_session(&mut engine, |s| s.backward(&e_vectors))?;
+    // runtime.with_eager_session(engine, |s| s.backward(&e_vectors))?;
     // NonScalarGrad
 
     // let grad = e_positions.grad()?.unwrap(); // None returned
     // println!("{grad:?}");
 
-    let e_lengths = runtime.with_eager_session(&mut engine, |s| {
+    let e_lengths = runtime.with_eager_session(engine, |s| {
         let a = s.reduce_sum_squares(&e_vectors, Some(&[0]))?;
         s.sqrt(&a)
         // I could not chain the operations anymore because `&self` is not `Tensor` but `s`
@@ -468,7 +470,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
     let e_y00 = runtime.constant_from(y00.duplicate()?)?;
 
-    let e_edge_attrs = runtime.with_eager_session(&mut engine, |s| {
+    let e_edge_attrs = runtime.with_eager_session(engine, |s| {
         let x = s.slice(
             &e_vectors,
             SliceConfig {
@@ -518,16 +520,16 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
         let y21 = s.scale_real(&y21, (15.0f64).sqrt())?;
         // let y22 = (5.0f64).sqrt() * (ey * ey - ez * ez / 2.0 - ex * ex / 2.0);
         // let y22 = uy
-        //     .mul(&uy, &mut engine)?
+        //     .mul(&uy, engine)?
         //     .sub(
-        //         &uz.mul(&uz, &mut engine)?.scale_real(0.5, &mut engine)?,
-        //         &mut engine,
+        //         &uz.mul(&uz, engine)?.scale_real(0.5, engine)?,
+        //         engine,
         //     )?
         //     .sub(
-        //         &ux.mul(&ux, &mut engine)?.scale_real(0.5, &mut engine)?,
-        //         &mut engine,
+        //         &ux.mul(&ux, engine)?.scale_real(0.5, engine)?,
+        //         engine,
         //     )?
-        //     .scale_real((5.0f64).sqrt(), &mut engine)?;
+        //     .scale_real((5.0f64).sqrt(), engine)?;
         let uxux = s.mul(&ux, &ux)?;
         let uyuy = s.mul(&uy, &uy)?;
         let uzuz = s.mul(&uz, &uz)?;
@@ -619,7 +621,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
         vec![num_n, 1],
         (1..(num_n as i32 + 1)).map(f64::from).collect(),
     )?
-    .scale_real(std::f64::consts::PI / model.r_max, &mut engine)?; // [num_n, 1]
+    .scale_real(std::f64::consts::PI / model.r_max, engine)?; // [num_n, 1]
     let e_arange_y = runtime.constant_from(arange_y.duplicate()?)?;
 
     let e_one = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![1.0])?)?; // []
@@ -627,7 +629,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     let e_p1 = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p + 1.0])?)?; // []
     let e_p2 = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p + 2.0])?)?; // []
 
-    let e_edge_feats = runtime.with_eager_session(&mut engine, |s| {
+    let e_edge_feats = runtime.with_eager_session(engine, |s| {
         let radial = {
             let a = s.mul(&e_arange_y, &e_lengths)?; // [num_n, num_e]
 
@@ -647,26 +649,26 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
                 .sub(
                     &a.pow(
                         &Tensor::from_vec_col_major(vec![], vec![model.p])?,
-                        &mut engine,
+                        engine,
                     )?
-                    .scale_real((model.p + 1.0) * (model.p + 2.0) / 2.0, &mut engine)?,
-                    &mut engine,
+                    .scale_real((model.p + 1.0) * (model.p + 2.0) / 2.0, engine)?,
+                    engine,
                 )?
                 .add(
                     &a.pow(
                         &Tensor::from_vec_col_major(vec![], vec![model.p + 1.0])?,
-                        &mut engine,
+                        engine,
                     )?
-                    .scale_real(model.p * (model.p + 2.0), &mut engine)?,
-                    &mut engine,
+                    .scale_real(model.p * (model.p + 2.0), engine)?,
+                    engine,
                 )?
                 .sub(
                     &a.pow(
                         &Tensor::from_vec_col_major(vec![], vec![model.p + 2.0])?,
-                        &mut engine,
+                        engine,
                     )?
-                    .scale_real(model.p * (model.p + 1.0) / 2.0, &mut engine)?,
-                    &mut engine,
+                    .scale_real(model.p * (model.p + 1.0) / 2.0, engine)?,
+                    engine,
                 )?
             */
 
@@ -701,14 +703,14 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
             &e_node_attrs,
             interaction,
             &model,
-            &mut engine,
+            engine,
             num_k,
-            &runtime,
+            runtime,
         )?;
 
         let e_node_feats_ = calculate_interaction(
             &e_node_feats,
-            &mut engine,
+            engine,
             &e_edge_feats,
             num_e,
             &e_edge_attrs,
@@ -717,7 +719,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
             num_k,
             &edge_index_origin,
             &edge_index_target,
-            &runtime,
+            runtime,
         )?; // A in the paper
 
         // node_feats.print()?; // [16, 128, num_i]
@@ -727,11 +729,11 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
         e_node_feats = calculate_product(
             &e_node_feats_,
             &e_node_attrs,
-            &mut engine,
+            engine,
             num_k,
             &e_sc,
             product,
-            &runtime,
+            runtime,
         )?;
 
         // node_feats.print()?; // [128, num_i]
@@ -804,13 +806,13 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
             // .code returns tensors with shape-1 dimensions.
             // I don't implement it here because it doesn't change the computation
             // Read [*] below
-            let tensordot = [x, model.readouts_0_linear_weight].einsum("βα,β->α", &mut engine)?; // [num_i]
+            let tensordot = [x, model.readouts_0_linear_weight].einsum("βα,β->α", engine)?; // [num_i]
 
-            let b = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [num_i]; E^(1) in the paper
+            let b = tensordot.scale_real(MAGIC_8838, engine)?; // [num_i]; E^(1) in the paper
 
             /*
             // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
-            let result = mul.reshape(&[1, num_config_atoms], &mut engine)?;
+            let result = mul.reshape(&[1, num_config_atoms], engine)?;
             */
             // The reference implementation has `[num_atoms_arange, node_heads]` in mace.modules.models.
             // That means, the tensor is reshaped back to a column vector
@@ -834,11 +836,11 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
             let x = &c; // [128, num_i] ~features
             let w = model
                 .readouts_1_linear_1_weight
-                .reshape(&[16, 128], &mut engine)?; // ~reshape_3
+                .reshape(&[16, 128], engine)?; // ~reshape_3
 
-            let tensordot = [x, &w].einsum("βα,γβ->γα", &mut engine)?; // [16, num_i]
+            let tensordot = [x, &w].einsum("βα,γβ->γα", engine)?; // [16, num_i]
 
-            let result = tensordot.scale_real(MAGIC_8838, &mut engine)?; // [16, num_i]
+            let result = tensordot.scale_real(MAGIC_8838, engine)?; // [16, num_i]
 
             // ok
 
@@ -857,7 +859,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
             // `act` is `normalize2mom` at least for the setup I'm testing
             // read comment after "==== 2026-12-04 ===="
 
-            let x = a.silu(&mut engine)?.scale_real(MAGIC_1679, &mut engine)?;
+            let x = a.silu(engine)?.scale_real(MAGIC_1679, engine)?;
             // ok
 
             x
@@ -869,9 +871,9 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
             let x = &x;
 
             let tensordot =
-                [&x, &model.readouts_1_linear_2_weight].einsum("βα,β->α", &mut engine)?;
+                [&x, &model.readouts_1_linear_2_weight].einsum("βα,β->α", engine)?;
 
-            let mul = tensordot.scale_real(MAGIC_2500, &mut engine)?;
+            let mul = tensordot.scale_real(MAGIC_2500, engine)?;
 
             // ok
 
@@ -896,7 +898,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
 
     let c = &node_feats_list[i];
 
-    let b = runtime.with_eager_session(&mut engine, |s| {
+    let b = runtime.with_eager_session(engine, |s| {
         // let node_heads = Tensor::zeros(DType::F64, vec![num_config_atoms])?;
         // It turns out `node_heads` is unused in the reference implementation.
         // Perhaps it's required for the argument of `forward` because of
@@ -922,7 +924,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
 
         /*
         // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
-        let result = mul.reshape(&[1, num_config_atoms], &mut engine)?;
+        let result = mul.reshape(&[1, num_config_atoms], engine)?;
         */
         // The reference implementation has `[num_atoms_arange, node_heads]` in mace.modules.models.
         // That means, the tensor is reshaped back to a column vector
@@ -937,7 +939,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
 
     let c = &node_feats_list[i];
 
-    let b = runtime.with_eager_session(&mut engine, |s| {
+    let b = runtime.with_eager_session(engine, |s| {
         // NonLinearReadoutBlock
         // linear_1 -> non_linearity -> linear_2
         // linear_1 and linear_2 are (again) o3.Linear => print(self._compiled_main.code)
@@ -1003,14 +1005,13 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     }; // TODO my code is not good. there should be a better way. I should learn Rust more
 
     let _e_node_feats_out =
-        runtime.with_eager_session(&mut engine, |s| s.concatenate(&node_feats_list, 0))?;
+        runtime.with_eager_session(engine, |s| s.concatenate(&node_feats_list, 0))?;
 
     let node_es_list = {
         let mut vec = Vec::new();
         for node_es in &node_es_list {
             // node_es // [num_i]
-            let node_es =
-                runtime.with_eager_session(&mut engine, |s| s.reshape(node_es, [num_i, 1]))?;
+            let node_es = runtime.with_eager_session(engine, |s| s.reshape(node_es, [num_i, 1]))?;
             vec.push(node_es);
         }
         vec
@@ -1023,7 +1024,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
         vec
     }; // TODO
 
-    let node_inter_es = runtime.with_eager_session(&mut engine, |s| {
+    let node_inter_es = runtime.with_eager_session(engine, |s| {
         let x = s.concatenate(&node_es_list, 1)?; // stack
 
         s.reduce_sum(&x, Some(&[1isize]))
@@ -1039,12 +1040,12 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     // effectively it's linear transformation
     let node_inter_es = model
         .scale
-        .mul(&node_inter_es, &mut engine)?
-        .add(model.shift, &mut engine)?;
+        .mul(&node_inter_es, engine)?
+        .add(model.shift, engine)?;
     // ok
     */
 
-    let node_inter_es = runtime.with_eager_session(&mut engine, |s| {
+    let node_inter_es = runtime.with_eager_session(engine, |s| {
         let scale = s.constant_from(model.scale.duplicate()?)?;
         let shift = s.constant_from(model.shift.duplicate()?)?;
 
@@ -1055,33 +1056,31 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     // ----
 
     /*
-    let inter_e = node_inter_es.reduce_sum(None, &mut engine)?; // []
+    let inter_e = node_inter_es.reduce_sum(None, engine)?; // []
     println!("inter_e");
     inter_e.print()?;
     // ok
     */
 
-    let inter_e =
-        runtime.with_eager_session(&mut engine, |s| s.reduce_sum(&node_inter_es, None))?;
+    let inter_e = runtime.with_eager_session(engine, |s| s.reduce_sum(&node_inter_es, None))?;
     // OK!
 
     /*
-    let total_energy = e0.add(&inter_e, &mut engine)?; // []
+    let total_energy = e0.add(&inter_e, engine)?; // []
     println!("total_energy");
     total_energy.print()?;
     // ok
     */
 
-    let total_energy = runtime.with_eager_session(&mut engine, |s| s.add(&e_e0, &inter_e))?;
+    let total_energy = runtime.with_eager_session(engine, |s| s.add(&e_e0, &inter_e))?;
 
     /*
-    let node_energy = node_e0.add(&node_inter_es, &mut engine)?; // [num_i]; E in the paper
+    let node_energy = node_e0.add(&node_inter_es, engine)?; // [num_i]; E in the paper
     println!("node_eneregy");
     node_energy.print()?;
     // ok
     */
-    let _node_energy =
-        runtime.with_eager_session(&mut engine, |s| s.add(&e_node_e0, &node_inter_es))?;
+    let _node_energy = runtime.with_eager_session(engine, |s| s.add(&e_node_e0, &node_inter_es))?;
 
     // Finally, energy is calculated again!
 
@@ -1099,7 +1098,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
     // perhaps I can use tenferro ad?
 
     {
-        runtime.with_eager_session(&mut engine, |s| s.backward(&inter_e))?;
+        runtime.with_eager_session(engine, |s| s.backward(&inter_e))?;
 
         let grad = e_positions.grad(); // result
 
@@ -1112,7 +1111,7 @@ pub fn evaluate(model_path: &Path, molecule: &mut Molecule) -> Result<(), Box<dy
             .unwrap()
             .as_tensor()
             .unwrap()
-            .neg(&mut engine)?;
+            .neg(engine)?;
 
         /*
         let mut species_out = Vec::new();

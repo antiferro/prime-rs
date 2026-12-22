@@ -5,6 +5,9 @@ mod xyz;
 use std::path::Path;
 use std::process::exit;
 
+use tenferro_ad::EagerRuntime;
+use tenferro_cpu::CpuEngine;
+
 use mace::evaluate;
 use xyz::{read_xyz_file, write_xyz_file};
 
@@ -34,31 +37,35 @@ fn main() {
     let input_path = Path::new(&args[2]);
     let output_path = Path::new(&args[3]);
 
-    let mut molecules = match read_xyz_file(input_path) {
-        Ok(molecules) => molecules,
-        Err(err) => {
-            eprintln!(
-                "Sorry, an error occured while reading from {}.",
-                input_path.to_string_lossy()
-            );
-            eprintln!("{err:?}");
-            exit(1);
-        }
-    };
+    let mut molecules = read_xyz_file(input_path).unwrap_or_else(|err| {
+        eprintln!(
+            "Sorry, an error occured while reading from {}.",
+            input_path.to_string_lossy()
+        );
+        eprintln!("{err:?}");
+        exit(1);
+    });
 
+    let runtime = EagerRuntime::new().unwrap_or_else(|err| {
+        eprintln!("Sorry, an error occured during evaluation.");
+        eprintln!("{err:?}");
+        exit(1);
+    });
+    let mut engine = CpuEngine::serial();
     for molecule in molecules.iter_mut() {
-        if let Err(err) = evaluate(model_path, &mut *molecule) {
+        evaluate(&mut *molecule, model_path, &runtime, &mut engine).unwrap_or_else(|err| {
             eprintln!("Sorry, an error occured during evaluation.");
             eprintln!("{err:?}");
-        }
+            exit(1);
+        });
     }
 
-    if let Err(err) = write_xyz_file(&molecules, output_path) {
+    write_xyz_file(&molecules, output_path).unwrap_or_else(|err| {
         eprintln!(
             "Sorry, an error occured while writing to {}.",
             output_path.to_string_lossy()
         );
         eprintln!("{err:?}");
         exit(1);
-    }
+    });
 }
