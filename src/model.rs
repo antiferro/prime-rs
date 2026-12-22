@@ -127,24 +127,24 @@ pub struct Model {
     // The atomic numbers the model supports.
     // If it only supports H, C, N, and O, then it'd be: [1, 6, 7, 8].
     // ~ z_table // [num_model_atoms]
-    pub atomic_numbers: Tensor,
+    pub atomic_numbers: EagerTensor,
 
     pub atomic_energies: EagerTensor, // [num_k]; W_readout^(0) in the paper
 
     // [num_nodes*num_model_atoms]
-    pub node_embedding_linear_weight: Tensor,
+    pub node_embedding_linear_weight: EagerTensor,
 
     pub interactions: Vec<Interaction>,
     pub products: Vec<Product>,
 
     // [128]
-    pub readouts_0_linear_weight: Tensor,
+    pub readouts_0_linear_weight: EagerTensor,
 
     // [2048]
-    pub readouts_1_linear_1_weight: Tensor,
+    pub readouts_1_linear_1_weight: EagerTensor,
 
     // [16]
-    pub readouts_1_linear_2_weight: Tensor,
+    pub readouts_1_linear_2_weight: EagerTensor,
 
     // `self.scale` and `self.shift` are just 0D tensors (scalars).
     // at least for the setup I'm testing,
@@ -153,8 +153,8 @@ pub struct Model {
     // so `self.scale[head]` is effectively just broadcasting the
     // values of `scale` and `shift` to the shape [num_config_atoms]
     // Other models have different situation. I havent tested other models than mace-mp-0a-small at this point
-    pub scale: Tensor,
-    pub shift: Tensor,
+    pub scale: EagerTensor,
+    pub shift: EagerTensor,
 
     pub num_z: usize, // N_elements in the paper
 }
@@ -182,17 +182,21 @@ impl Model {
             r_max: *get_tensor(tensors, "r_max")?.get(&[])?,
             p: *get_tensor(tensors, "radial_embedding.cutoff_fn.p")?.get(&[])?,
 
-            atomic_numbers,
+            atomic_numbers: runtime.constant_from(atomic_numbers)?,
             atomic_energies: runtime
                 .constant_from(get_tensor(tensors, "atomic_energies_fn.atomic_energies")?)?,
-            node_embedding_linear_weight: get_tensor(tensors, "node_embedding.linear.weight")?,
+            node_embedding_linear_weight: runtime
+                .constant_from(get_tensor(tensors, "node_embedding.linear.weight")?)?,
             interactions,
             products,
-            readouts_0_linear_weight: get_tensor(tensors, "readouts.0.linear.weight")?,
-            readouts_1_linear_1_weight: get_tensor(tensors, "readouts.1.linear_1.weight")?,
-            readouts_1_linear_2_weight: get_tensor(tensors, "readouts.1.linear_2.weight")?,
-            scale: get_tensor(tensors, "scale_shift.scale")?,
-            shift: get_tensor(tensors, "scale_shift.shift")?,
+            readouts_0_linear_weight: runtime
+                .constant_from(get_tensor(tensors, "readouts.0.linear.weight")?)?,
+            readouts_1_linear_1_weight: runtime
+                .constant_from(get_tensor(tensors, "readouts.1.linear_1.weight")?)?,
+            readouts_1_linear_2_weight: runtime
+                .constant_from(get_tensor(tensors, "readouts.1.linear_2.weight")?)?,
+            scale: runtime.constant_from(get_tensor(tensors, "scale_shift.scale")?)?,
+            shift: runtime.constant_from(get_tensor(tensors, "scale_shift.shift")?)?,
 
             num_z,
         })

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
-use tenferro_einsum::{EagerEinsumOps, EinsumOps};
+use tenferro_einsum::EagerEinsumOps;
 use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
@@ -117,7 +117,13 @@ pub fn evaluate(
 
         let mut colmaj = Vec::new();
         for config_atomic_number in config_atomic_numbers.as_slice::<i64>()? {
-            for atomic_number in model.atomic_numbers.as_slice::<i64>()? {
+            for atomic_number in model
+                .atomic_numbers
+                .tensor_read()
+                .as_tensor()
+                .unwrap()
+                .as_slice::<i64>()?
+            {
                 let onehot_value = if config_atomic_number == atomic_number {
                     1.0
                 } else {
@@ -282,18 +288,16 @@ pub fn evaluate(
 
     // ==== 2026-11-29 ====
 
-    let num_k = model.node_embedding_linear_weight.shape()[0] / model.num_z;
+    // let num_k = model.node_embedding_linear_weight.shape()[0] / model.num_z;
+    let num_k = 128; // TODO: Do not hardcode
 
-    let node_feats = {
-        let weight = model
-            .node_embedding_linear_weight
-            .reshape(&[num_k, model.num_z], engine)?; // [num_k, num_z] // ??? in the paper
+    let mut e_node_feats = runtime.with_eager_session(engine, |session| {
+        let weight = session.reshape(&model.node_embedding_linear_weight, [num_k, model.num_z])?; // [num_k, num_z] // ??? in the paper
 
-        let a = node_attrs.scale_real(MAGIC_1059, engine)?; // [num_z, num_i]
+        let a = session.scale_real(&e_node_attrs, MAGIC_1059)?; // [num_z, num_i]
 
-        [&a, &weight].einsum("ki,nk->ni", engine)? // [num_k, num_i] // ??? in the paper
-    };
-    let mut e_node_feats = runtime.constant_from(node_feats.duplicate()?)?;
+        session.einsum(&[&a, &weight], "ki,nk->ni") // [num_k, num_i] // ??? in the paper
+    })?;
 
     // ---- Port edge_attrs ----
 
@@ -900,12 +904,10 @@ pub fn evaluate(
 
         let x = &c; // [128, num_i] ~features
 
-        let linear_weight = s.constant_from(model.readouts_0_linear_weight.duplicate()?)?;
-
         // .code returns tensors with shape-1 dimensions.
         // I don't implement it here because it doesn't change the computation
         // Read [*] below
-        let tensordot = s.einsum(&[x, &linear_weight], "βα,β->α")?; // [num_i]
+        let tensordot = s.einsum(&[x, &model.readouts_0_linear_weight], "βα,β->α")?; // [num_i]
 
         s.scale_real(&tensordot, MAGIC_8838) // [num_i]; E^(1) in the paper
 
@@ -933,9 +935,7 @@ pub fn evaluate(
 
         let a = {
             let x = &c; // [128, num_i] ~features
-            let w = &model.readouts_1_linear_1_weight;
-            let w = s.constant_from(w.duplicate()?)?;
-            let w = s.reshape(&w, [16, 128])?; // ~reshape_3
+            let w = s.reshape(&model.readouts_1_linear_1_weight, [16, 128])?; // ~reshape_3
 
             let tensordot = s.einsum(&[x, &w], "βα,γβ->γα")?; // [16, num_i]
 
@@ -970,9 +970,7 @@ pub fn evaluate(
         {
             let x = &x;
 
-            let linear_weight = s.constant_from(model.readouts_1_linear_2_weight.duplicate()?)?;
-
-            let tensordot = s.einsum(&[x, &linear_weight], "βα,β->α")?;
+            let tensordot = s.einsum(&[x, &model.readouts_1_linear_2_weight], "βα,β->α")?;
 
             let mul = s.scale_real(&tensordot, MAGIC_2500);
 
@@ -1033,11 +1031,8 @@ pub fn evaluate(
     */
 
     let node_inter_es = runtime.with_eager_session(engine, |s| {
-        let scale = s.constant_from(model.scale.duplicate()?)?;
-        let shift = s.constant_from(model.shift.duplicate()?)?;
-
-        let x = s.mul(&scale, &node_inter_es)?;
-        s.add(&x, &shift)
+        let x = s.mul(&model.scale, &node_inter_es)?;
+        s.add(&x, &model.shift)
     })?;
 
     // ----
