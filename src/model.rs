@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 
-use tenferro_ad::EagerRuntime;
+use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_runtime::Tensor;
 
 fn get_tensor(model: &mut HashMap<String, Tensor>, key: &str) -> Result<Tensor, Box<dyn Error>> {
@@ -129,7 +129,7 @@ pub struct Model {
     // ~ z_table // [num_model_atoms]
     pub atomic_numbers: Tensor,
 
-    pub atomic_energies: Tensor, // [num_k]; W_readout^(0) in the paper
+    pub atomic_energies: EagerTensor, // [num_k]; W_readout^(0) in the paper
 
     // [num_nodes*num_model_atoms]
     pub node_embedding_linear_weight: Tensor,
@@ -183,7 +183,8 @@ impl Model {
             p: *get_tensor(tensors, "radial_embedding.cutoff_fn.p")?.get(&[])?,
 
             atomic_numbers,
-            atomic_energies: get_tensor(tensors, "atomic_energies_fn.atomic_energies")?,
+            atomic_energies: runtime
+                .constant_from(get_tensor(tensors, "atomic_energies_fn.atomic_energies")?)?,
             node_embedding_linear_weight: get_tensor(tensors, "node_embedding.linear.weight")?,
             interactions,
             products,

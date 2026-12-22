@@ -148,8 +148,7 @@ pub fn evaluate(
     */
 
     let e_node_e0 = runtime.with_eager_session(engine, |s| {
-        let atomic_energies = s.constant_from(model.atomic_energies.duplicate()?)?;
-        s.einsum(&[&atomic_energies, &e_node_attrs], "k,ki->i")
+        s.einsum(&[&model.atomic_energies, &e_node_attrs], "k,ki->i")
     })?;
 
     // TODO: Consider using tenferro's `scatter` etc.
