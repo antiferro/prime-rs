@@ -11,13 +11,13 @@ use regex::regex;
 // .xyz stores properties in the left-to-right columns then top-to-bottom lines manner.
 // `num_atoms` and `Vec::len` implicitly suggest the numbers of columns.
 // Integer (I) and logical (L) are not supported here.
-#[derive(PartialEq, Debug, Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Property {
     Real(Vec<f64>),      // R
     String(Vec<String>), // S
 }
 
-#[derive(PartialEq, Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Molecule {
     pub num_atoms: usize,
     pub key_value_pairs: Vec<(String, String)>,
@@ -33,11 +33,11 @@ impl Molecule {
         let reader = BufReader::new(buf);
         let mut lines = reader.lines();
 
-        let line = match lines.next() {
+        let num_atoms_line = match lines.next() {
             None => return Ok(None),
             Some(line) => line?,
         };
-        let num_atoms: usize = line.trim().parse()?;
+        let num_atoms: usize = num_atoms_line.trim().parse()?;
 
         let comment_line = lines.next().ok_or("unexpected end of file")??;
         let is_extended_xyz = regex!(
@@ -63,11 +63,8 @@ impl Molecule {
         )
         .is_match(&comment_line);
 
-        let mut key_value_pairs_ = Vec::new();
-        let mut a: Option<Vec<(String, usize, Property)>> = None;
-
-        if is_extended_xyz {
-            let pairs = regex!(
+        let (key_value_pairs, properties_spec) = if is_extended_xyz {
+            let pair_matches = regex!(
                 r#"(?x)
                 (?<key>               # Key
                     "(?:[^"\\]|\\.)*" # Quoted string
@@ -85,89 +82,85 @@ impl Molecule {
             .captures_iter(&comment_line);
 
             let mut key_value_pairs = Vec::new();
-            for m in pairs {
-                let key = String::from(m.get(1).unwrap().as_str());
-                let mut value = String::from(m.get(2).unwrap().as_str());
+            let mut properties_spec = None;
+            for pair_match in pair_matches {
+                let mut key = String::from(&pair_match["key"]);
+                let mut value = String::from(&pair_match["value"]);
 
+                if key.starts_with('"') {
+                    let a = &key[1..(key.len() - 1)]; // Remove the double quote delimiters.
+                    key = String::from(regex!(r"\\(.)").replace_all(a, "$1")); // De-escape characters.
+                }
                 if value.starts_with('"') {
-                    let g = &value[1..(value.len() - 1)]; // Remove the double quote delimiters.
-                    value = String::from(regex!(r"\\(.)").replace_all(g, "$1")); // De-escape characters.
+                    let a = &value[1..(value.len() - 1)]; // Remove the double quote delimiters.
+                    value = String::from(regex!(r"\\(.)").replace_all(a, "$1")); // De-escape characters.
                 }
 
-                key_value_pairs.push((key, value));
-            }
+                if key == "Properties" {
+                    let mut splits = value.split(':');
 
-            for (key, value) in &key_value_pairs {
-                if key == &String::from("Properties") {
-                    let mut properties = Vec::new();
+                    let mut a = Vec::new();
+                    loop {
+                        let name = String::from(match splits.next() {
+                            None => break,
+                            Some(name) => name,
+                        });
+                        let format = splits.next().ok_or("invalid Properties")?;
+                        let num_columns: usize =
+                            splits.next().ok_or("invalid Properties")?.parse()?;
 
-                    let q = value;
-
-                    let splits: Vec<_> = q.split(':').collect();
-
-                    let mut i = 0;
-                    while i < splits.len() {
-                        let name = String::from(splits[i]);
-                        i += 1;
-                        let typez = splits[i];
-                        i += 1;
-                        let num_columns: usize = splits[i].parse().unwrap();
-                        i += 1;
-
-                        let property = match typez {
+                        let property = match format {
                             "R" => Property::Real(Vec::new()),
                             "S" => Property::String(Vec::new()),
                             _ => panic!(),
                         };
-                        properties.push((name, num_columns, property));
+                        a.push((name, property, num_columns));
                     }
-
-                    a = Some(properties);
+                    properties_spec = Some(a);
                 } else {
-                    key_value_pairs_.push((key.clone(), value.clone()));
+                    key_value_pairs.push((key, value));
                 }
             }
+            (key_value_pairs, properties_spec)
         } else {
-            // xyz
-            key_value_pairs_.push((String::from("comment"), comment_line));
-            a = None;
-        }
+            (vec![(String::from("comment"), comment_line)], None)
+        };
 
-        let a_default = vec![
-            (String::from("species"), 1, Property::String(Vec::new())),
-            (String::from("pos"), 3usize, Property::Real(Vec::new())),
-        ];
-        let mut a = a.unwrap_or(a_default);
+        let mut properties_spec = properties_spec.unwrap_or(vec![
+            (String::from("species"), Property::String(Vec::new()), 1),
+            (String::from("pos"), Property::Real(Vec::new()), 3),
+        ]);
 
         for _ in 0..num_atoms {
             let line = lines.next().ok_or("unexpected end of file")??;
-            let line = line.trim();
             let mut split = line.split_whitespace();
 
-            for (_, n, b) in a.iter_mut() {
-                let n = *n;
-                match b {
-                    Property::String(c) => {
-                        for _ in 0..n {
-                            let species = split.next().unwrap().to_string();
-                            c.push(species);
+            for (_, property, num_columns) in properties_spec.iter_mut() {
+                match property {
+                    Property::Real(colmaj) => {
+                        for _ in 0..*num_columns {
+                            let val = split.next().ok_or("invalid atom data")?.parse()?;
+                            colmaj.push(val);
                         }
                     }
-                    Property::Real(c) => {
-                        for _ in 0..n {
-                            let val = split.next().unwrap().parse().unwrap();
-                            c.push(val);
+                    Property::String(colmaj) => {
+                        for _ in 0..*num_columns {
+                            let species = String::from(split.next().ok_or("invalid atom data")?);
+                            colmaj.push(species);
                         }
                     }
                 }
             }
         }
 
-        let properties = a.iter().map(|(s, _, b)| (s.clone(), b.clone())).collect();
+        let properties = properties_spec
+            .iter()
+            .map(|(name, property, _)| (name.clone(), property.clone()))
+            .collect();
 
         Ok(Some(Self {
             num_atoms,
-            key_value_pairs: key_value_pairs_,
+            key_value_pairs,
             properties,
         }))
     }
