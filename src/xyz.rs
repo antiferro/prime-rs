@@ -5,60 +5,6 @@ use std::path::Path;
 
 use regex::regex;
 
-#[derive(Clone, Debug)]
-pub struct Atom {
-    pub element: String,
-    pub x: f64, // ångstroms
-    pub y: f64, // ångstroms
-    pub z: f64, // ångstroms
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Debug)]
-pub struct Molecule {
-    pub comment: String,
-    pub atoms: Vec<Atom>,
-}
-
-#[derive(Clone, Debug)]
-struct EofError;
-
-pub fn read_xyz_file<T: AsRef<Path>>(path: &T) -> Vec<Molecule> {
-    let file = File::open(path).unwrap();
-    let reader = BufReader::new(file);
-    let mut lines = reader.lines();
-
-    let mut molecules = Vec::new();
-    while let Ok(molecule) = read_molecule(&mut lines) {
-        molecules.push(molecule);
-    }
-    molecules
-}
-
-fn read_molecule(lines: &mut Lines<BufReader<File>>) -> Result<Molecule, EofError> {
-    let num_atoms = lines.next().ok_or(EofError)?.unwrap().parse().unwrap();
-    let comment = lines.next().unwrap().unwrap();
-
-    let mut atoms = Vec::new();
-    for _ in 0..num_atoms {
-        let line = lines.next().unwrap().unwrap();
-        let mut split = line.split_whitespace();
-
-        let element = split.next().unwrap().to_string();
-        let x = split.next().unwrap().parse().unwrap();
-        let y = split.next().unwrap().parse().unwrap();
-        let z = split.next().unwrap().parse().unwrap();
-
-        let atom = Atom { element, x, y, z };
-        atoms.push(atom);
-    }
-
-    let molecule = Molecule { comment, atoms };
-    Ok(molecule)
-}
-
-// ----
-
 // I referred this documentation for the Extended XYZ format:
 // https://www.ovito.org/docs/current/reference/file_formats/input/xyz.html#extended-xyz-format
 
@@ -78,12 +24,12 @@ pub enum Property {
 }
 
 #[derive(PartialEq, Debug)]
-pub struct Molecule_ {
+pub struct Molecule {
     pub num_atoms: usize,
     pub key_value_pairs: Vec<(String, Value)>,
     pub atom_properties: Vec<(String, Property)>,
 }
-impl Molecule_ {
+impl Molecule {
     pub fn from_file(path: &Path) -> Result<Self, Box<dyn Error>> {
         let mut file = File::open(path)?;
         Self::from_buf(&mut file)
@@ -424,61 +370,55 @@ mod tests {
         }
     }
 
-    fn get_water_molecule() -> Molecule_ {
-        // The values are fictional.
+    // The values are fictional.
+    fn get_water_molecule() -> Molecule {
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
-        Molecule_ {
+        Molecule {
             num_atoms: 3,
-            key_value_pairs: vec![(String::from("pbc"), Value::String(String::from("F F F")))],
+            key_value_pairs: vec![(String::from("pbc"), String::from("F F F"))],
             atom_properties: vec![
                 (String::from("species"), Property::String(species)),
                 (String::from("pos"), Property::Real(pos)),
             ],
         }
     }
-
-    fn get_water_molecule_for_non_extended_xyz() -> Molecule_ {
-        // The values are fictional.
+    fn get_water_molecule_for_non_extended_xyz() -> Molecule {
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
-        Molecule_ {
+        Molecule {
             num_atoms: 3,
-            key_value_pairs: vec![(
-                String::from("comment"),
-                Value::String(String::from("Original comment")),
-            )],
+            key_value_pairs: vec![(String::from("comment"), String::from("Original comment"))],
             atom_properties: vec![
                 (String::from("species"), Property::String(species)),
                 (String::from("pos"), Property::Real(pos)),
             ],
         }
     }
-
-    fn get_water_molecule_with_swapped_properties() -> Molecule_ {
-        // The values are fictional.
+    fn get_water_molecule_with_swapped_properties() -> Molecule {
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
-        Molecule_ {
+        Molecule {
             num_atoms: 3,
-            key_value_pairs: vec![(String::from("pbc"), Value::String(String::from("F F F")))],
+            key_value_pairs: vec![(String::from("pbc"), String::from("F F F"))],
             atom_properties: vec![
                 (String::from("pos"), Property::Real(pos)),
                 (String::from("species"), Property::String(species)),
             ],
         }
     }
-
-    fn get_water_molecule_with_mace_results() -> Molecule_ {
-        // The values are fictional.
+    fn get_water_molecule_with_mace_results() -> Molecule {
         let species = vec![String::from("H"), String::from("O"), String::from("H")];
         let pos = vec![-0.8, -0.6, 0.0, 0.0, 0.0, 0.0, 0.8, -0.6, 0.0];
         let mace_forces = vec![1.0, 0.5, 0.0, 0.0, -1.0, 0.0, -1.0, 0.5, 0.0];
-        Molecule_ {
+        Molecule {
             num_atoms: 3,
             key_value_pairs: vec![
-                (String::from("MACE_energy"), Value::Real(-10.0)),
-                (String::from("pbc"), Value::String(String::from("F F F"))),
+                (
+                    String::from("MACE_energy"),
+                    String::from("-10.000000000000000"),
+                ),
+                (String::from("pbc"), String::from("F F F")),
             ],
             atom_properties: vec![
                 (String::from("species"), Property::String(species)),
@@ -500,10 +440,7 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
-        assert_eq!(
-            Molecule_::from_buf(&mut mock).unwrap(),
-            get_water_molecule()
-        );
+        assert_eq!(Molecule::from_buf(&mut mock).unwrap(), get_water_molecule());
     }
 
     #[test]
@@ -519,7 +456,7 @@ mod tests {
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
         assert_eq!(
-            Molecule_::from_buf(&mut mock).unwrap(),
+            Molecule::from_buf(&mut mock).unwrap(),
             get_water_molecule_for_non_extended_xyz()
         );
     }
@@ -536,10 +473,7 @@ mod tests {
             \x20H  0.80000000 -0.60000000  0.00000000\n \
             ",
         );
-        assert_eq!(
-            Molecule_::from_buf(&mut mock).unwrap(),
-            get_water_molecule()
-        );
+        assert_eq!(Molecule::from_buf(&mut mock).unwrap(), get_water_molecule());
     }
 
     #[test]
@@ -555,10 +489,7 @@ mod tests {
             ",
         );
         //  Xx 1234567.12345678 1234567.12345678 1234567.12345678
-        assert_eq!(
-            Molecule_::from_buf(&mut mock).unwrap(),
-            get_water_molecule()
-        );
+        assert_eq!(Molecule::from_buf(&mut mock).unwrap(), get_water_molecule());
     }
 
     #[test]
@@ -574,7 +505,7 @@ mod tests {
         );
         //  1234567.12345678 1234567.12345678 1234567.12345678 Xx
         assert_eq!(
-            Molecule_::from_buf(&mut mock).unwrap(),
+            Molecule::from_buf(&mut mock).unwrap(),
             get_water_molecule_with_swapped_properties()
         );
     }

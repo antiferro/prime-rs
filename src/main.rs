@@ -15,7 +15,7 @@ use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor
 use tenferro_tensor::DType;
 
 use loader::{Interaction, Model, Product};
-use xyz::{Molecule_, Property, Value, read_xyz_file};
+use xyz::{Molecule, Property, Value, read_xyz_file};
 
 // These magic numbers are obtained by putting `self._compiled_main.code` in e3nn's source code
 // with mace-mp-0a-small.model as the model.
@@ -83,7 +83,7 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         molecules[0].clone()
     };
     */
-    let mut molecule = Molecule_::from_file(input_path)?;
+    let mut molecule = Molecule::from_file(input_path)?;
 
     let tensors = antiferro_safetensors::load_safetensors_permuted(model_path)?;
     let model = match Model::new(&tensors) {
@@ -1184,7 +1184,7 @@ fn run(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<(), B
         let (_, forces_out) = forces.into_vec_col_major()?;
 
         /*
-        let molecule = Molecule_ {
+        let molecule = Molecule {
             num_atoms: num_i,
             key_value_pairs: vec![
                 (String::from("MACE_energy"), Value::Real(*energy_out)),
