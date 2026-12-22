@@ -5,39 +5,36 @@ use std::sync::Arc;
 use tenferro_ad::EagerRuntime;
 use tenferro_runtime::Tensor;
 
-fn get_tensor<'a>(
-    model: &'a HashMap<String, Tensor>,
-    key: &str,
-) -> Result<&'a Tensor, Box<dyn Error>> {
+fn get_tensor(model: &mut HashMap<String, Tensor>, key: &str) -> Result<Tensor, Box<dyn Error>> {
     Ok(model
-        .get(key)
+        .remove(key)
         .ok_or(format!("{key} is missing from .safetensors"))?)
 }
 
-pub struct Interaction<'a> {
+pub struct Interaction {
     // [16384*num_model_atoms (1458176)]
-    pub skip_tp_weight: &'a Tensor,
+    pub skip_tp_weight: Tensor,
 
-    pub linear_up_weight: &'a Tensor,
+    pub linear_up_weight: Tensor,
 
-    pub conv_tp_weights_layer0_weight: &'a Tensor,
-    pub conv_tp_weights_layer1_weight: &'a Tensor,
-    pub conv_tp_weights_layer2_weight: &'a Tensor,
-    pub conv_tp_weights_layer3_weight: &'a Tensor,
+    pub conv_tp_weights_layer0_weight: Tensor,
+    pub conv_tp_weights_layer1_weight: Tensor,
+    pub conv_tp_weights_layer2_weight: Tensor,
+    pub conv_tp_weights_layer3_weight: Tensor,
 
     // [65536]
-    pub linear_weight: &'a Tensor,
+    pub linear_weight: Tensor,
 
     // []
-    pub avg_num_neighbors: &'a Tensor,
+    pub avg_num_neighbors: Tensor,
 }
 
-impl<'a> Interaction<'a> {
+impl Interaction {
     // #[rustfmt::skip]
     fn new(
-        tensors: &'a HashMap<String, Tensor>,
+        tensors: &mut HashMap<String, Tensor>,
         i: usize,
-        _runtime: &'a Arc<EagerRuntime>,
+        _runtime: &Arc<EagerRuntime>,
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             skip_tp_weight: get_tensor(tensors, &format!("interactions.{i}.skip_tp.weight"))?,
@@ -64,32 +61,32 @@ impl<'a> Interaction<'a> {
     }
 }
 
-pub struct Product<'a> {
+pub struct Product {
     // 2D [num_a, 16] for i==1
-    pub symmetric_contractions_contractions_0_u_matrix_1: &'a Tensor,
+    pub symmetric_contractions_contractions_0_u_matrix_1: Tensor,
 
     // 3D [num_a, 16, 16] for i==0 (colmaj)
-    pub symmetric_contractions_contractions_0_u_matrix_2: &'a Tensor,
+    pub symmetric_contractions_contractions_0_u_matrix_2: Tensor,
 
-    pub symmetric_contractions_contractions_0_u_matrix_3: &'a Tensor,
+    pub symmetric_contractions_contractions_0_u_matrix_3: Tensor,
 
-    pub symmetric_contractions_contractions_0_weights_max: &'a Tensor,
-
-    // ~weight
-    pub symmetric_contractions_contractions_0_weights_0: &'a Tensor,
+    pub symmetric_contractions_contractions_0_weights_max: Tensor,
 
     // ~weight
-    pub symmetric_contractions_contractions_0_weights_1: &'a Tensor,
+    pub symmetric_contractions_contractions_0_weights_0: Tensor,
 
-    pub linear_weight: &'a Tensor,
+    // ~weight
+    pub symmetric_contractions_contractions_0_weights_1: Tensor,
+
+    pub linear_weight: Tensor,
 }
 
-impl<'a> Product<'a> {
+impl Product {
     // #[rustfmt::skip]
     fn new(
-        tensors: &'a HashMap<String, Tensor>,
+        tensors: &mut HashMap<String, Tensor>,
         i: usize,
-        _runtime: &'a Arc<EagerRuntime>,
+        _runtime: &Arc<EagerRuntime>,
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             symmetric_contractions_contractions_0_u_matrix_1: get_tensor(
@@ -121,7 +118,7 @@ impl<'a> Product<'a> {
     }
 }
 
-pub struct Model<'a> {
+pub struct Model {
     // Cutoff
     pub r_max: f64,
 
@@ -130,24 +127,24 @@ pub struct Model<'a> {
     // The atomic numbers the model supports.
     // If it only supports H, C, N, and O, then it'd be: [1, 6, 7, 8].
     // ~ z_table // [num_model_atoms]
-    pub atomic_numbers: &'a Tensor,
+    pub atomic_numbers: Tensor,
 
-    pub atomic_energies: &'a Tensor, // [num_k]; W_readout^(0) in the paper
+    pub atomic_energies: Tensor, // [num_k]; W_readout^(0) in the paper
 
     // [num_nodes*num_model_atoms]
-    pub node_embedding_linear_weight: &'a Tensor,
+    pub node_embedding_linear_weight: Tensor,
 
-    pub interactions: Vec<Interaction<'a>>,
-    pub products: Vec<Product<'a>>,
+    pub interactions: Vec<Interaction>,
+    pub products: Vec<Product>,
 
     // [128]
-    pub readouts_0_linear_weight: &'a Tensor,
+    pub readouts_0_linear_weight: Tensor,
 
     // [2048]
-    pub readouts_1_linear_1_weight: &'a Tensor,
+    pub readouts_1_linear_1_weight: Tensor,
 
     // [16]
-    pub readouts_1_linear_2_weight: &'a Tensor,
+    pub readouts_1_linear_2_weight: Tensor,
 
     // `self.scale` and `self.shift` are just 0D tensors (scalars).
     // at least for the setup I'm testing,
@@ -156,16 +153,16 @@ pub struct Model<'a> {
     // so `self.scale[head]` is effectively just broadcasting the
     // values of `scale` and `shift` to the shape [num_config_atoms]
     // Other models have different situation. I havent tested other models than mace-mp-0a-small at this point
-    pub scale: &'a Tensor,
-    pub shift: &'a Tensor,
+    pub scale: Tensor,
+    pub shift: Tensor,
 
     pub num_z: usize, // N_elements in the paper
 }
 
-impl<'a> Model<'a> {
+impl Model {
     pub fn new(
-        tensors: &'a HashMap<String, Tensor>,
-        runtime: &'a Arc<EagerRuntime>,
+        tensors: &mut HashMap<String, Tensor>,
+        runtime: &Arc<EagerRuntime>,
     ) -> Result<Self, Box<dyn Error>> {
         let mut interactions = Vec::new();
         let mut products = Vec::new();

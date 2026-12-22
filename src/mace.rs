@@ -934,7 +934,7 @@ pub fn evaluate(
 
         let a = {
             let x = &c; // [128, num_i] ~features
-            let w = model.readouts_1_linear_1_weight;
+            let w = &model.readouts_1_linear_1_weight;
             let w = s.constant_from(w.duplicate()?)?;
             let w = s.reshape(&w, [16, 128])?; // ~reshape_3
 
@@ -1479,7 +1479,7 @@ fn calculate_interaction(
     // update node_feats
 
     let e_node_feats = runtime.with_eager_session(engine, |s| {
-        let weight = interaction.linear_up_weight;
+        let weight = &interaction.linear_up_weight;
         let weight = s.constant_from(weight.duplicate()?)?;
         let weight = s.reshape(&weight, [num_k, num_k])?;
 

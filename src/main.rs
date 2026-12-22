@@ -42,7 +42,7 @@ fn main() {
     let input_path = Path::new(&args[2]);
     let output_path = Path::new(&args[3]);
 
-    let tensors = load_safetensors_permuted(model_path).unwrap_or_else(|err| {
+    let mut tensors = load_safetensors_permuted(model_path).unwrap_or_else(|err| {
         eprintln!(
             "Sorry, an error occured while reading from {}.",
             model_path.to_string_lossy()
@@ -60,7 +60,7 @@ fn main() {
         exit(1);
     });
 
-    run(&mut molecules, tensors).unwrap_or_else(|err| {
+    run(&mut molecules, &mut tensors).unwrap_or_else(|err| {
         eprintln!("Sorry, an error occured during evaluation.");
         eprintln!("{err:?}");
         exit(1);
@@ -76,9 +76,12 @@ fn main() {
     });
 }
 
-fn run(molecules: &mut [Molecule], tensors: HashMap<String, Tensor>) -> Result<(), Box<dyn Error>> {
+fn run(
+    molecules: &mut [Molecule],
+    tensors: &mut HashMap<String, Tensor>,
+) -> Result<(), Box<dyn Error>> {
     let runtime = EagerRuntime::new()?;
-    let model = Model::new(&tensors, &runtime)?;
+    let model = Model::new(tensors, &runtime)?;
     let mut engine = CpuEngine::serial();
     for molecule in molecules.iter_mut() {
         evaluate(&mut *molecule, &runtime, &model, &mut engine)?;
