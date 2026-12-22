@@ -6,11 +6,12 @@ use std::path::Path;
 use regex::regex;
 
 pub fn read_xyz_file(path: &Path) -> Result<Vec<Molecule>, Box<dyn Error>> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
+    let mut reader = BufReader::new(file);
 
     let mut molecules = Vec::new();
     loop {
-        match Molecule::from_buf(&mut file)? {
+        match Molecule::from_buf(&mut reader)? {
             None => break,
             Some(molecule) => molecules.push(molecule),
         }
@@ -45,8 +46,7 @@ pub struct Molecule {
     pub properties: Vec<(String, Property)>,
 }
 impl Molecule {
-    fn from_buf<T: Read>(buf: &mut T) -> Result<Option<Self>, Box<dyn Error>> {
-        let reader = BufReader::new(buf);
+    fn from_buf<T: Read>(reader: &mut BufReader<T>) -> Result<Option<Self>, Box<dyn Error>> {
         let mut lines = reader.lines();
 
         let num_atoms_line = match lines.next() {
