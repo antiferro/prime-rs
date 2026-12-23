@@ -1,3 +1,0 @@
-mace-torch
-safetensors
-torch < 2.16 # Workaround

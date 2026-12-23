@@ -1,6 +1,4 @@
 .venv
 Cargo.lock
+oracle
 target
-test/*
-!test/main.py
-!test/requirements.txt

@@ -1,3 +1,6 @@
+# Use `torch < 2.16` to avoid the `torch.jit.script` errors.
+# Refer: https://github.com/ACEsuit/mace/blob/develop/setup.cfg#L21
+
 mace-torch
 safetensors
-torch<2.16 # It's a workaround. See the my comment on the bottom of converter.py.
+torch < 2.16 
