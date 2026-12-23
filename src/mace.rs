@@ -18,10 +18,11 @@ use crate::xyz::{Molecule, Property};
 //
 // Update 2026-12-23: See e3nn/e3nn/o3/_tensor_product/_codegen.py.
 // I see `torch.einsum(...) / sqrt(mul_ir_out.ir.dim)` etc.
-const MAGIC_9369: f64 = 9.369_146_112_448_268e-3; // 1/(9.369...)^2 = 11392 = 128 * 89
-const MAGIC_8838: f64 = 8.838_834_764_831_845e-2; // It's 1/sqrt(128) !
-const MAGIC_1059: f64 = 1.059_997_880_006_36e-1; // It's 1/sqrt(89) !
-const MAGIC_2500: f64 = 2.5e-1; // So It's probably meant to 1/sqrt(16)
+// const MAGIC_9369: f64 = 1.0 / (128.0f64 * 89.0).sqrt(); // 9.369_146_112_448_268e-3; // 1/(9.369...)^2 = 11392 = 128 * 89
+// const MAGIC_8838: f64 = 1.0 / 128.0f64.sqrt(); // 8.838_834_764_831_845e-2; // It's 1/sqrt(128) !
+// const MAGIC_1059: f64 = 1.0 / 89.0f64.sqrt(); // 1.059_997_880_006_36e-1; // It's 1/sqrt(89) !
+// const MAGIC_2500: f64 = 1.0 / 16.0f64.sqrt(); // 2.5e-1; // So It's probably meant to 1/sqrt(16)
+// error cannot call non-const method in constants
 // Probably MAGIC_1679 is a different sort of magic number.
 
 // I obtained it by modifying the Python o3nn code
@@ -283,7 +284,7 @@ fn evaluate(
     let mut e_node_feats = runtime.with_eager_session(engine, |session| {
         let weight = session.reshape(&model.node_embedding_linear_weight, [num_k, model.num_z])?; // [num_k, num_z] // ??? in the paper
 
-        let a = session.scale_real(&e_node_attrs, MAGIC_1059)?; // [num_z, num_i]
+        let a = session.scale_real(&e_node_attrs, 1.0 / (model.num_z as f64).sqrt())?; // [num_z, num_i]
 
         session.einsum(&[&a, &weight], "ki,nk->ni") // [num_k, num_i] // ??? in the paper
     })?;
@@ -898,7 +899,7 @@ fn evaluate(
         // Read [*] below
         let tensordot = s.einsum(&[x, &model.readouts_0_linear_weight], "βα,β->α")?; // [num_i]
 
-        s.scale_real(&tensordot, MAGIC_8838) // [num_i]; E^(1) in the paper
+        s.scale_real(&tensordot, 1.0 / (num_k as f64).sqrt()) // [num_i]; E^(1) in the paper
 
         /*
         // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
@@ -928,7 +929,7 @@ fn evaluate(
 
             let tensordot = s.einsum(&[x, &w], "βα,γβ->γα")?; // [16, num_i]
 
-            let result = s.scale_real(&tensordot, MAGIC_8838)?; // [16, num_i]
+            let result = s.scale_real(&tensordot, 1.0 / (num_k as f64).sqrt())?; // [16, num_i]
 
             // ok
 
@@ -961,7 +962,7 @@ fn evaluate(
 
             let tensordot = s.einsum(&[x, &model.readouts_1_linear_2_weight], "βα,β->α")?;
 
-            let mul = s.scale_real(&tensordot, MAGIC_2500);
+            let mul = s.scale_real(&tensordot, 1.0 / 16.0f64.sqrt());
 
             // ok
 
@@ -1318,7 +1319,7 @@ fn calculate_product(
 
         let weight = s.reshape(&layer.product_linear_weight, [num_k, num_k])?;
 
-        let a = s.scale_real(&e_node_feats, MAGIC_8838)?; // [num_k, num_i]
+        let a = s.scale_real(&e_node_feats, 1.0 / (num_k as f64).sqrt())?; // [num_k, num_i]
 
         // The first term of the RHS of Eq. (12) in the paper
         let result = s.einsum(&[&weight, &a], "Kk,ki->Ki")?; // [num_k, num_i]
@@ -1351,7 +1352,7 @@ fn calculate_sc(
     let x = runtime.with_eager_session(engine, |session| {
         let skip_tp_weight = session.reshape(&layer.skip_tp_weight, [num_k, model.num_z, num_k])?;
 
-        let mul = session.scale_real(e_node_attrs, MAGIC_9369)?; // [num_z, num_i]
+        let mul = session.scale_real(e_node_attrs, 1.0 / ((model.num_z * num_k) as f64).sqrt())?; // [num_z, num_i]
 
         // The second term of the RHS of Eq. (12) in the paper
         // Maybe the paper omits the "z_i" index for "h", because it already has "i" index.
@@ -1384,7 +1385,7 @@ fn calculate_interaction(
     let e_node_feats = runtime.with_eager_session(engine, |s| {
         let weight = s.reshape(&layer.linear_up_weight, [num_k, num_k])?;
 
-        let a = s.scale_real(e_node_feats, MAGIC_8838)?; // [num_k, num_i]
+        let a = s.scale_real(e_node_feats, 1.0 / (num_k as f64).sqrt())?; // [num_k, num_i]
 
         s.einsum(&[&weight, &a], "Kk,ki->Ki") // [num_k, num_i]
     })?;
@@ -1868,10 +1869,10 @@ fn calculate_interaction(
 
         // =-=-=-=-=-=-=
 
-        let a0 = s.scale_real(&a0, MAGIC_8838)?; // [1, num_k, num_i]
-        let a1 = s.scale_real(&a1, MAGIC_8838)?; // [3, num_k, num_i]
-        let a2 = s.scale_real(&a2, MAGIC_8838)?; // [5, num_k, num_i]
-        let a3 = s.scale_real(&a3, MAGIC_8838)?; // [7, num_k, num_i]
+        let a0 = s.scale_real(&a0, 1.0 / (num_k as f64).sqrt())?; // [1, num_k, num_i]
+        let a1 = s.scale_real(&a1, 1.0 / (num_k as f64).sqrt())?; // [3, num_k, num_i]
+        let a2 = s.scale_real(&a2, 1.0 / (num_k as f64).sqrt())?; // [5, num_k, num_i]
+        let a3 = s.scale_real(&a3, 1.0 / (num_k as f64).sqrt())?; // [7, num_k, num_i]
 
         // =-=-=-=-=-=-=
 
