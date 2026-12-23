@@ -1349,14 +1349,29 @@ fn calculate_sc(
     // The capital indices L and M are present in the paper
     // but they are missing in my code ?
 
+    // STUDY
+    // {
+    //     e_node_attrs
+    //         .tensor_read()
+    //         .as_tensor()
+    //         .unwrap()
+    //         .print()
+    //         .unwrap();
+    // }
+    // My earlier comment:
+    // > Maybe the paper omits the "z_i" index for "h", because it already has "i" index.
+    //
+    // Remember e_node_attrs ([num_z, num_i]) is the one hot atomic number representation.
+    // Probably it's here to "bridge" skip_tp_weight (W, which has 'z_i' index in the paper)
+    // and node_feats (h, which has 'i' index in the paper).
+
+    // The second term of the right hand side of Eq. (12) in the paper
     let x = runtime.with_eager_session(engine, |session| {
-        let skip_tp_weight = session.reshape(&layer.skip_tp_weight, [num_k, model.num_z, num_k])?;
+        let weight = &layer.skip_tp_weight; // [num_k*num_z*num_k]
+        let weight = &session.reshape(weight, [num_k, model.num_z, num_k])?; // [num_k, num_z, num_k]
+        let weight = &session.scale_real(weight, 1.0 / ((model.num_z * num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
 
-        let mul = session.scale_real(e_node_attrs, 1.0 / ((model.num_z * num_k) as f64).sqrt())?; // [num_z, num_i]
-
-        // The second term of the RHS of Eq. (12) in the paper
-        // Maybe the paper omits the "z_i" index for "h", because it already has "i" index.
-        session.einsum(&[e_node_feats, &mul, &skip_tp_weight], "ki,zi,Kzk->Ki")
+        session.einsum(&[e_node_feats, e_node_attrs, weight], "ki,zi,Kzk->Ki")
     })?; // [num_k, num_i]
     Ok(x)
 }
