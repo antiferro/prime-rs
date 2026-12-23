@@ -60,50 +60,47 @@ fn evaluate(
 ) -> Result<(), Box<dyn Error>> {
     let num_i = molecule.num_atoms; // N_atoms in the paper
 
-    // TODO: Move the code to obtain them in a separate file:
-    // - positions
-    // - config_atomic_numbers
-    // - node_attrs (t=0)
-
     let positions = {
-        let Property::Real(colmaj) = molecule.get_property("pos").unwrap().clone() else {
-            panic!()
+        let Property::Real(colmaj) = molecule
+            .get_property("pos")
+            .ok_or("property `pos` is missing")?
+        else {
+            return Err("property `pos` isn’t `Property::Real`".into());
         };
-        Tensor::from_vec_col_major(vec![3, num_i], colmaj)?
-    }; // [3, num_i] // r_i in the paper
-    let e_positions = runtime.variable_from(positions.duplicate()?)?;
+        Tensor::from_vec_col_major(vec![3, num_i], colmaj.clone())?
+    };
+    let positions = runtime.variable_from(positions)?; // [3, num_i] // r_i in the paper
 
     let config_atomic_numbers = {
-        // TODO: Froze the map.
-        // TODO: Expand the table.
-        let element_to_atomic_number = HashMap::<String, i64>::from([
-            (String::from("H"), 1),
-            (String::from("He"), 2),
-            (String::from("Li"), 3),
-            (String::from("Be"), 4),
-            (String::from("B"), 5),
-            (String::from("C"), 6),
-            (String::from("N"), 7),
-            (String::from("O"), 8),
-            (String::from("F"), 9),
-            (String::from("Ne"), 10),
-            (String::from("Na"), 11),
-            (String::from("Mg"), 12),
-            (String::from("Al"), 13),
-            (String::from("Si"), 14),
-            (String::from("P"), 15),
-            (String::from("S"), 16),
-            (String::from("Cl"), 17),
-            (String::from("Ar"), 18),
-        ]);
+        let periodic_table = "
+            H                                                                                            He
+            Li Be                                                                         B  C  N  O  F  Ne
+            Na Mg                                                                         Al Si P  S  Cl Ar
+            K  Ca                                           Sc Ti V  Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr
+            Rb Sr                                           Y  Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I  Xe
+            Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W  Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn
+            Fr Ra Ac Th Pa U  Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og
+            ";
+        let element_symbols = periodic_table.split_whitespace();
+
+        let mut element_symbol_to_atomic_number = HashMap::new();
+        for (i, element_symbol) in element_symbols.enumerate() {
+            let atomic_number = i as i64 + 1;
+            element_symbol_to_atomic_number.insert(String::from(element_symbol), atomic_number);
+        }
 
         let mut colmaj = Vec::new();
-        let Property::String(species) = molecule.get_property("species").unwrap().clone() else {
-            panic!()
+        let Property::String(species) = molecule
+            .get_property("species")
+            .ok_or("property `species` is missing")?
+        else {
+            return Err("property `species` isn’t `Property::String`".into());
         };
         for element in species.iter() {
-            let atomic_number = element_to_atomic_number[element];
-            colmaj.push(atomic_number);
+            let atomic_number = element_symbol_to_atomic_number
+                .get(element)
+                .ok_or(format!("foobar {element}"))?;
+            colmaj.push(*atomic_number);
         }
 
         Tensor::from_vec_col_major(vec![num_i], colmaj)?
@@ -132,7 +129,7 @@ fn evaluate(
 
         Tensor::from_vec_col_major(vec![model.num_z, num_i], colmaj)?
     }; // [num_z, num_i] // h^(0) in the paper
-    let e_node_attrs = runtime.constant_from(node_attrs.duplicate()?)?;
+    let e_node_attrs = runtime.constant_from(node_attrs)?;
 
     // ---- Port `node_e0` ----
 
@@ -369,7 +366,7 @@ fn evaluate(
         // position_origin[e] = position[edge_index_origin_[e]]
         // gather again
         let e_position_origin = s.gather(
-            &e_positions,
+            &positions,
             &e_edge_index_origin,
             GatherConfig {
                 offset_dims: vec![0],
@@ -381,7 +378,7 @@ fn evaluate(
         )?;
 
         let e_position_target = s.gather(
-            &e_positions,
+            &positions,
             &e_edge_index_target,
             GatherConfig {
                 offset_dims: vec![0],
@@ -402,7 +399,7 @@ fn evaluate(
     // runtime.with_eager_session(engine, |s| s.backward(&e_vectors))?;
     // NonScalarGrad
 
-    // let grad = e_positions.grad()?.unwrap(); // None returned
+    // let grad = positions.grad()?.unwrap(); // None returned
     // println!("{grad:?}");
 
     let e_lengths = runtime.with_eager_session(engine, |s| {
@@ -1072,7 +1069,7 @@ fn evaluate(
     {
         runtime.with_eager_session(engine, |s| s.backward(&inter_e))?;
 
-        let grad = e_positions.grad(); // result
+        let grad = positions.grad(); // result
 
         let grad = grad.unwrap(); // option
 
