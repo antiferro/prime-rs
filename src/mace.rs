@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 
-use tenferro_ad::{EagerRuntime, EagerTensor};
+use tenferro_ad::{self, EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EagerEinsumOps;
 use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
@@ -1204,21 +1204,22 @@ fn calculate_product(
     layer: &Layer,
     runtime: &Arc<EagerRuntime>,
     to_z: &EagerTensor,
-) -> Result<EagerTensor, Box<dyn Error>> {
-    // ---- port self.symmetric_contractions ----
+) -> tenferro_ad::Result<EagerTensor> {
+    runtime.with_eager_session(engine, |session| {
+        // ---- port self.symmetric_contractions ----
 
-    // - mace/modules/models.py (ScaleShiftMACE)
-    // `self.symmetric_contractions` is an instance of `mace.modules.wrapper_ops.SymmetricContractionWrapper`.
-    // It is a wrapper aronud `mace.modules.symmetric_contraction.SymmetricContraction`.
+        // - mace/modules/models.py (ScaleShiftMACE)
+        // `self.symmetric_contractions` is an instance of `mace.modules.wrapper_ops.SymmetricContractionWrapper`.
+        // It is a wrapper aronud `mace.modules.symmetric_contraction.SymmetricContraction`.
 
-    // ==== 2026-12-14 ====
+        // ==== 2026-12-14 ====
 
-    // < I'm reading mace/modules/symmetric_contraction.py. >
-    // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
-    //
+        // < I'm reading mace/modules/symmetric_contraction.py. >
+        // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
+        //
 
-    // Eq. (10) and (11), and Algorithm 1 in the paper
-    let e_node_feats = runtime.with_eager_session(engine, |session| {
+        // Eq. (10) and (11), and Algorithm 1 in the paper
+
         // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
         // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
         // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
@@ -1275,40 +1276,33 @@ fn calculate_product(
         let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_1; // [1, 16]
         let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηα->αki")?; // [16, num_k, num_i]
         let out = session.add(&out, &c_tensor)?; // [16, num_k, num_i]
-        session.einsum(&[e_node_feats, &out], "αki,αki->ki")
+        let e_node_feats = session.einsum(&[e_node_feats, &out], "αki,αki->ki")?;
 
         // 23, 4, 1? => probably numbers of clebsch-gordan coefficients. TODO
         // 1 + 2*2 + 3*3 + 3*3 = 23
         // probably they're η_ν
-    })?;
 
-    // ---- port self.linear ----
+        // ---- port self.linear ----
 
-    // In the reference implementation (official mace-torch):
-    // `product` is an item of `self.products`.
-    // `self.products` is a `torch.nn.ModuleList`; containing only `prod`..code` is same
-    // `prod` is an instance of `mace.modules.blocks.EquivariantProductBasisBlock`. (not Equiva<le>nt! it's equiva<ria>nt!)
-    // `mace.modules.blocks.EquivariantProductBasisBlock` has
-    // - `self.linear`: `mace.modules.wrapper_ops.Linear` which I've ported as `calculate_product_common`.
+        // In the reference implementation (official mace-torch):
+        // `product` is an item of `self.products`.
+        // `self.products` is a `torch.nn.ModuleList`; containing only `prod`..code` is same
+        // `prod` is an instance of `mace.modules.blocks.EquivariantProductBasisBlock`. (not Equiva<le>nt! it's equiva<ria>nt!)
+        // `mace.modules.blocks.EquivariantProductBasisBlock` has
+        // - `self.linear`: `mace.modules.wrapper_ops.Linear` which I've ported as `calculate_product_common`.
 
-    // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
+        // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
 
-    // Eq. (12) in the paper
-    let e_result = runtime.with_eager_session(engine, |s| {
-        // W_(k L, ~k) in the paper
-        // product.linear_weight
+        let weight = &layer.product_linear_weight; // [num_k*num_k]
+        let weight = &session.reshape(weight, [num_k, num_k])?; // [num_k, num_k]
+        let weight = &session.scale_real(weight, 1.0 / (num_k as f64).sqrt())?; // [num_k, num_k]
 
-        let weight = s.reshape(&layer.product_linear_weight, [num_k, num_k])?;
+        // The first term of the right hand side of Eq. (12) in the paper
+        let result = session.einsum(&[weight, &e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
 
-        let a = s.scale_real(&e_node_feats, 1.0 / (num_k as f64).sqrt())?; // [num_k, num_i]
-
-        // The first term of the RHS of Eq. (12) in the paper
-        let result = s.einsum(&[&weight, &a], "Kk,ki->Ki")?; // [num_k, num_i]
-
-        s.add(&result, e_sc)
-    })?;
-
-    Ok(e_result)
+        // Eq. (12) in the paper
+        session.add(&result, e_sc)
+    })
 }
 
 #[allow(clippy::too_many_arguments)] // TODO
