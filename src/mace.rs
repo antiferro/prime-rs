@@ -1143,7 +1143,7 @@ pub fn evaluate(
         */
         molecule
             .key_value_pairs
-            .push((String::from("MACE_energy"), format!("{:.15}", energy_out)));
+            .push((String::from("MACE_energy"), format!("{:?}", energy_out)));
         molecule
             .properties
             .push((String::from("MACE_forces"), Property::Real(forces_out)));
