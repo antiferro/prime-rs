@@ -15,10 +15,14 @@ use crate::xyz::{Molecule, Property};
 // with mace-mp-0a-small.model as the model.
 // I couldn't find a scalar Tensor with this value inside .safetensors.
 // I'm not sure what it is... TODO
-const MAGIC_9369: f64 = 9.369_146_112_448_268e-3;
-const MAGIC_8838: f64 = 8.838_834_764_831_845e-2;
-const MAGIC_1059: f64 = 1.059_997_880_006_36e-1;
-const MAGIC_2500: f64 = 2.5e-1;
+//
+// Update 2026-12-23: See e3nn/e3nn/o3/_tensor_product/_codegen.py.
+// I see `torch.einsum(...) / sqrt(mul_ir_out.ir.dim)` etc.
+const MAGIC_9369: f64 = 9.369_146_112_448_268e-3; // 1/(9.369...)^2 = 11392 = 128 * 89
+const MAGIC_8838: f64 = 8.838_834_764_831_845e-2; // It's 1/sqrt(128) !
+const MAGIC_1059: f64 = 1.059_997_880_006_36e-1; // It's 1/sqrt(89) !
+const MAGIC_2500: f64 = 2.5e-1; // So It's probably meant to 1/sqrt(16)
+// Probably MAGIC_1679 is a different sort of magic number.
 
 // I obtained it by modifying the Python o3nn code
 // 1. Go to e3nn/e3nn/math/_normalize_activation.py
@@ -44,58 +48,28 @@ pub fn run(
     Ok(())
 }
 
+// “The paper” refers to: https://arxiv.org/abs/2206.07697
+// “The notebook” refers to: https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU
+
 fn evaluate(
     molecule: &mut Molecule,
     runtime: &Arc<EagerRuntime>,
     model: &Model,
     engine: &mut CpuEngine,
 ) -> Result<(), Box<dyn Error>> {
-    /*
-    print!("\x1b[91m");
-    for (name, tensor) in &model {
-        println!("{name}");
-        tensor.print()?;
-    }
-    print!("\x1b[39m");
-    */
-
-    // `data.AtomicData.from_config` from the official Python implementation mace
-    // It returns an instance of AtomicData with a lot of fields (35)!
-    // I'll implement each field
-    // as I found the field
-    // is actually needed for the computation.
-
-    // To explore a pickled MACE code by putting print-breakpoints,
-    // just edit `ScaleShiftMACE` source in mace/modules/models.py.
-    // When the .model is unpickled, the edit on `ScaleShiftMACE` is catched as I wanted.
-
-    // In the reference implementation (original PyTorch version),
-    // `prepare_graph` returns tensors.
-    // I guess not all of them are needed for every configuration.
-    // I'll implement them when I found that they are needed.
-
-    // I'll port `node_e0`.
-    // Needed tensors: `data["node_attrs"]`, `ctx.num_atoms_arange`, and `ctx.node_heads`.
-
-    /*
-    let num_i = molecule.atoms.len(); // N_atoms in the paper
-    */
     let num_i = molecule.num_atoms; // N_atoms in the paper
 
+    // TODO: Move the code to obtain them in a separate file:
+    // - positions
+    // - config_atomic_numbers
+    // - node_attrs (t=0)
+
     let positions = {
-        /*
-        let mut colmaj = Vec::new();
-        for atom in &molecule.atoms {
-            colmaj.push(atom.x);
-            colmaj.push(atom.y);
-            colmaj.push(atom.z);
-        }
-        */
         let Property::Real(colmaj) = molecule.get_property("pos").unwrap().clone() else {
             panic!()
         };
         Tensor::from_vec_col_major(vec![3, num_i], colmaj)?
-    }; // [3, num_i]; r in the paper
+    }; // [3, num_i] // r_i in the paper
     let e_positions = runtime.variable_from(positions.duplicate()?)?;
 
     let config_atomic_numbers = {
@@ -127,15 +101,12 @@ fn evaluate(
             panic!()
         };
         for element in species.iter() {
-            /*
-            let atomic_number = element_to_atomic_number[&atom.element];
-            */
             let atomic_number = element_to_atomic_number[element];
             colmaj.push(atomic_number);
         }
 
         Tensor::from_vec_col_major(vec![num_i], colmaj)?
-    }; // [num_i]; z in the paper
+    }; // [num_i] // z_i in the paper
 
     let node_attrs = {
         // TODO: Consider using tenferro `scatter`.
@@ -159,9 +130,8 @@ fn evaluate(
         }
 
         Tensor::from_vec_col_major(vec![model.num_z, num_i], colmaj)?
-    }; // [num_z, num_i]; h^(0) in the paper
+    }; // [num_z, num_i] // h^(0) in the paper
     let e_node_attrs = runtime.constant_from(node_attrs.duplicate()?)?;
-    // ==== 2026-11-27 ====
 
     // ---- Port `node_e0` ----
 
@@ -173,15 +143,9 @@ fn evaluate(
     // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
     // (actually a colvec becomes a rowvec in PyTorch).
 
-    /*
-    let node_e0 = [model.atomic_energies, &node_attrs].einsum("k,ki->i", engine)?; // [num_i]; E^(0) in the paper
-    let e_node_e0 = runtime.constant_from(node_e0)?;
-    */
-
     let e_node_e0 = runtime.with_eager_session(engine, |s| {
         s.einsum(&[&model.atomic_energies, &e_node_attrs], "k,ki->i")
     })?;
-
     // TODO: Consider using tenferro's `scatter` etc.
     // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.
 
@@ -1375,73 +1339,25 @@ fn calculate_sc(
     num_k: usize,
     runtime: &Arc<EagerRuntime>,
 ) -> Result<EagerTensor, Box<dyn Error>> {
-    // 2026-12-13
-
     // `sc` is the result tensor of `self.skip_tp`.
     // `self.skip_tp` is an instance of `mace.modules.wrapper_ops.FullyConnectedTensorProduct`.
     // `mace.modules.wrapper_ops.FullyConnectedTensorProduct` is an wrapper around `e3nn.o3.FullyConnectedTensorProduct`
     // (e3nn/o3/_tensor_product/_sub.py).
     // `e3nn.o3.FullyConnectedTensorProduct` is a subclass of `e3nn.o3.TensorProduct`
-    //
-    // compiled graph again.
-
-    /*
-    let x1 = node_feats; // [num_k, num_i]
-    // ~ broadcast_to
-    // ~ reshape
-    // ~ reshape_6
-
-    // let x1_ = x1.reshape(&[1, 128, num_i], engine); // useless
-    // ~ reshape_3
-
-    let x2 = node_attrs; // [num_z, num_i]
-    // ~ broadcast_to_1
-    // ~ reshape_1
-    // ~ reshape_7
-
-    // let x2_ = x2.reshape(&[1, num_z, num_i], engine); // useless
-    // ~ reshape_4
-
-    let w = interaction.skip_tp_weight; // [16384*num_z (1458176)]
-    // ~ reshape_2
-    // ~ getitem_4
-    */
 
     // The capital indices L and M are present in the paper
     // but they are missing in my code ?
 
-    // W_(z_i k L, k~) in the paper
-    // interaction.skip_tp_weight
-    // ~ reshape_5
-    //
+    let x = runtime.with_eager_session(engine, |session| {
+        let skip_tp_weight = session.reshape(&layer.skip_tp_weight, [num_k, model.num_z, num_k])?;
 
-    let e_z = runtime.with_eager_session(engine, |s| {
-        let skip_tp_weight = s.reshape(&layer.skip_tp_weight, [num_k, model.num_z, num_k])?;
-
-        let mul = s.scale_real(e_node_attrs, MAGIC_9369)?; // [num_z, num_i]
+        let mul = session.scale_real(e_node_attrs, MAGIC_9369)?; // [num_z, num_i]
 
         // The second term of the RHS of Eq. (12) in the paper
         // Maybe the paper omits the "z_i" index for "h", because it already has "i" index.
-        s.einsum(&[e_node_feats, &mul, &skip_tp_weight], "ki,zi,Kzk->Ki")
+        session.einsum(&[e_node_feats, &mul, &skip_tp_weight], "ki,zi,Kzk->Ki")
     })?; // [num_k, num_i]
-
-    /*
-    let z_ = e_z.tensor_read().as_tensor().unwrap();
-    for n in 0..num_k {
-        for e in 0..12 {
-            let a: f64 = *z.get(&[n, e])?;
-            let b: f64 = *z_.get(&[n, e])?;
-            if (a - b).abs() <= 1e-9 {
-                print!("\x1b[32m+\x1b[39m");
-            } else {
-                print!("\x1b[31mX\x1b[39m");
-            }
-        }
-        println!();
-    }
-    exit(1);
-    */
-    Ok(e_z)
+    Ok(x)
 }
 
 #[allow(clippy::too_many_arguments)] // TODO

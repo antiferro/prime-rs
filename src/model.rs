@@ -167,6 +167,51 @@ impl Model {
             layers.push(Layer::new(tensors, i, runtime)?);
         }
 
+        // STUDY
+        // {
+        //     /*
+        //     let a = layers[0]
+        //         .symmetric_contractions_contractions_0_u_matrix_3
+        //         .tensor_read()
+        //         .as_tensor()
+        //         .unwrap();
+        //     // very sparse
+        //     for l in 0..16 {
+        //         for k in 0..16 {
+        //             for j in 0..16 {
+        //                 for i in 0..23 {
+        //                     let b = a.get::<f64>(&[i, j, k, l]).unwrap();
+        //                     if *b != 0.0 {
+        //                         println!("[{i}, {j}, {k}, {l}] {b}");
+        //                     }
+        //                 }
+        //             }
+        //         }
+        //     }
+        //     */
+        //     let a = layers[0]
+        //         .symmetric_contractions_contractions_0_u_matrix_1
+        //         .tensor_read()
+        //         .as_tensor()
+        //         .unwrap();
+        //     // very sparse
+        //     for j in 0..16 {
+        //         for i in 0..1 {
+        //             let b = a.get::<f64>(&[i, j]).unwrap();
+        //             if *b != 0.0 {
+        //                 println!("[{i}, {j}] {b}");
+        //             }
+        //         }
+        //     }
+        //     println!();
+        //     println!("{:?}", a.shape());
+        //     panic!();
+        //
+        //     // This should be clebsh gordan matrix or something.
+        //     //
+        //     // < mace.tools.cg.U_matrix_real >
+        // }
+
         let atomic_numbers = get_tensor(tensors, "atomic_numbers")?;
         let num_z = *atomic_numbers
             .shape()
