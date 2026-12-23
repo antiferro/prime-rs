@@ -2,19 +2,13 @@ mod mace;
 mod model;
 mod xyz;
 
-use std::collections::HashMap;
-use std::error::Error;
 use std::path::Path;
 use std::process::exit;
 
 use antiferro_safetensors::load_safetensors_permuted;
-use tenferro_ad::EagerRuntime;
-use tenferro_cpu::CpuEngine;
-use tenferro_runtime::Tensor;
 
-use mace::evaluate;
-use model::Model;
-use xyz::{Molecule, read_xyz_file, write_xyz_file};
+use mace::run;
+use xyz::{read_xyz_file, write_xyz_file};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -74,17 +68,4 @@ fn main() {
         eprintln!("{err:?}");
         exit(1);
     });
-}
-
-fn run(
-    molecules: &mut [Molecule],
-    tensors: &mut HashMap<String, Tensor>,
-) -> Result<(), Box<dyn Error>> {
-    let runtime = EagerRuntime::new()?;
-    let model = Model::new(tensors, &runtime)?;
-    let mut engine = CpuEngine::serial();
-    for molecule in molecules.iter_mut() {
-        evaluate(&mut *molecule, &runtime, &model, &mut engine)?;
-    }
-    Ok(())
 }

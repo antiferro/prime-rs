@@ -31,7 +31,20 @@ const MAGIC_2500: f64 = 2.5e-1;
 // and I'm not sure what's perticularly special with this number... [TODO]
 const MAGIC_1679: f64 = 1.679_176_792_398_941_8;
 
-pub fn evaluate(
+pub fn run(
+    molecules: &mut [Molecule],
+    tensors: &mut HashMap<String, Tensor>,
+) -> Result<(), Box<dyn Error>> {
+    let runtime = EagerRuntime::new()?;
+    let model = Model::new(tensors, &runtime)?;
+    let mut engine = CpuEngine::serial();
+    for molecule in molecules.iter_mut() {
+        evaluate(&mut *molecule, &runtime, &model, &mut engine)?;
+    }
+    Ok(())
+}
+
+fn evaluate(
     molecule: &mut Molecule,
     runtime: &Arc<EagerRuntime>,
     model: &Model,
