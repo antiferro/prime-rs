@@ -710,8 +710,8 @@ fn evaluate(
             num_i,
             layer,
             num_k,
-            &edge_index_origin,
-            &edge_index_target,
+            &e_edge_index_origin,
+            &e_edge_index_target,
             runtime,
         )?; // A in the paper
 
@@ -1355,174 +1355,124 @@ fn calculate_interaction(
     num_i: usize,
     layer: &Layer,
     num_k: usize,
-    edge_index_origin: &Tensor,
-    edge_index_target: &Tensor,
+    e_edge_index_origin: &EagerTensor,
+    e_edge_index_target: &EagerTensor,
     runtime: &Arc<EagerRuntime>,
-) -> Result<EagerTensor, Box<dyn Error>> {
-    // In the reference implementation (pytorch mace),
-    // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
-    // which is defined in mace/modules/blocks.py.
+) -> tenferro_ad::Result<EagerTensor> {
+    runtime.with_eager_session(engine, |session| {
+        // In the reference implementation (pytorch mace),
+        // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
+        // which is defined in mace/modules/blocks.py.
 
-    // o3.Linear again
-    // update node_feats
+        let weight = &layer.linear_up_weight; // [num_k*num_k]
+        let weight = &session.reshape(weight, [num_k, num_k])?; // [num_k, num_k]
+        let weight = &session.scale_real(weight, 1.0 / (num_k as f64).sqrt())?; // [num_k, num_i]
 
-    let e_node_feats = runtime.with_eager_session(engine, |s| {
-        let weight = s.reshape(&layer.linear_up_weight, [num_k, num_k])?;
+        // The sum over tilde-k in Eq. (8) in the paper, before the j gathering
+        let e_node_feats = session.einsum(&[weight, e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
 
-        let a = s.scale_real(e_node_feats, 1.0 / (num_k as f64).sqrt())?; // [num_k, num_i]
+        // ==== 2026-12-03 ====
 
-        s.einsum(&[&weight, &a], "Kk,ki->Ki") // [num_k, num_i]
-    })?;
+        // ---- Port `tp_weights` ----
 
-    // ==== 2026-12-03 ====
+        // tp_weights is the result of forwarding `self.conv_tp_weights`, which is an instance of
+        // `e3nn.nn.FullyConnectedNet`.
+        // FullyConnectedNet has four `_Layer`session. The activation function (`act`) is `silu`.
+        // `h2` (`h_out`) is inside the `__init__` call of `_Layer` but it'session not used in `forward`
+        // so I don't care it.
+        // `var_in` is always 1, `var_out` is also always 1.
+        // `hs` is probably just numbers, tensor shapes.
+        //
+        // So, unwrapped, FUllyConnectedNet is actually doing:
+        // 1. x = x @ w0
+        // 2. x = silu(x)       (self.act(x))
+        // 3. x = x @ w1
+        // 4. x = silu(x)
+        // 5. x = x @ w2
+        // 6. x = silu(x)
+        // 7. x = x @ w3
+        // (no last activation because of the if conditions)
 
-    // ---- Port `tp_weights` ----
+        let num_0 = layer
+            .conv_tp_weights_layer0_weight
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .shape()[1]; // = num_n
+        let num_1 = layer
+            .conv_tp_weights_layer1_weight
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .shape()[1];
+        let num_2 = layer
+            .conv_tp_weights_layer2_weight
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .shape()[1];
+        let num_3 = layer
+            .conv_tp_weights_layer3_weight
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .shape()[1]; // = num_k * 4
 
-    // tp_weights is the result of forwarding `self.conv_tp_weights`, which is an instance of
-    // `e3nn.nn.FullyConnectedNet`.
-    // FullyConnectedNet has four `_Layer`s. The activation function (`act`) is `silu`.
-    // `h2` (`h_out`) is inside the `__init__` call of `_Layer` but it's not used in `forward`
-    // so I don't care it.
-    // `var_in` is always 1, `var_out` is also always 1.
-    // `hs` is probably just numbers, tensor shapes.
-    //
-    // So, unwrapped, FUllyConnectedNet is actually doing:
-    // 1. x = x @ w0
-    // 2. x = silu(x)       (self.act(x))
-    // 3. x = x @ w1
-    // 4. x = silu(x)
-    // 5. x = x @ w2
-    // 6. x = silu(x)
-    // 7. x = x @ w3
-    // (no last activation because of the if conditions)
-
-    let num_0 = layer
-        .conv_tp_weights_layer0_weight
-        .tensor_read()
-        .as_tensor()
-        .unwrap()
-        .shape()[1]; // = num_n
-    let num_1 = layer
-        .conv_tp_weights_layer1_weight
-        .tensor_read()
-        .as_tensor()
-        .unwrap()
-        .shape()[1];
-    let num_2 = layer
-        .conv_tp_weights_layer2_weight
-        .tensor_read()
-        .as_tensor()
-        .unwrap()
-        .shape()[1];
-    let num_3 = layer
-        .conv_tp_weights_layer3_weight
-        .tensor_read()
-        .as_tensor()
-        .unwrap()
-        .shape()[1]; // = num_k * 4
-
-    // Corresponds to the reference implementation's (Python e3nn's)
-    // `/ (self.h_in * self.var_in)**0.5`
-    let e_w0 = runtime.with_eager_session(engine, |session| {
-        session.scale_real(
+        // Corresponds to the reference implementation'session (Python e3nn'session)
+        // `/ (self.h_in * self.var_in)**0.5`
+        let e_w0 = session.scale_real(
             &layer.conv_tp_weights_layer0_weight,
             1.0f64 / (num_0 as f64).sqrt(),
-        )
-    })?;
-    let e_w1 = runtime.with_eager_session(engine, |session| {
-        session.scale_real(
+        )?;
+        let e_w1 = session.scale_real(
             &layer.conv_tp_weights_layer1_weight,
             1.0f64 / (num_1 as f64).sqrt(),
-        )
-    })?;
-    let e_w2 = runtime.with_eager_session(engine, |session| {
-        session.scale_real(
+        )?;
+        let e_w2 = session.scale_real(
             &layer.conv_tp_weights_layer2_weight,
             1.0f64 / (num_2 as f64).sqrt(),
-        )
-    })?;
-    let e_w3 = runtime.with_eager_session(engine, |session| {
-        session.scale_real(
+        )?;
+        let e_w3 = session.scale_real(
             &layer.conv_tp_weights_layer3_weight,
             1.0f64 / (num_3 as f64).sqrt(),
-        )
-    })?;
+        )?;
 
-    // ==== 2026-12-04 ====
+        // ==== 2026-12-04 ====
 
-    let e_tp_weights = runtime.with_eager_session(engine, |s| {
-        let x = s.einsum(&[&e_w0, e_edge_feats], "βn,ne->βe")?;
-        let x = s.silu(&x)?;
-        let x = s.scale_real(&x, MAGIC_1679)?;
-        let x = s.einsum(&[&e_w1, &x], "βα,αe->βe")?;
-        let x = s.silu(&x)?;
-        let x = s.scale_real(&x, MAGIC_1679)?;
-        let x = s.einsum(&[&e_w2, &x], "βα,αe->βe")?;
-        let x = s.silu(&x)?;
-        let x = s.scale_real(&x, MAGIC_1679)?;
-        s.einsum(&[&e_w3, &x], "βα,αe->βe") // [num_k * 4, num_e]; R in the paper
-    })?;
+        // R in the paper
+        let x = session.einsum(&[&e_w0, e_edge_feats], "βn,ne->βe")?;
+        let x = session.silu(&x)?;
+        let x = session.scale_real(&x, MAGIC_1679)?;
+        let x = session.einsum(&[&e_w1, &x], "βα,αe->βe")?;
+        let x = session.silu(&x)?;
+        let x = session.scale_real(&x, MAGIC_1679)?;
+        let x = session.einsum(&[&e_w2, &x], "βα,αe->βe")?;
+        let x = session.silu(&x)?;
+        let x = session.scale_real(&x, MAGIC_1679)?;
+        let e_tp_weights = session.einsum(&[&e_w3, &x], "βα,αe->βe")?; // [num_k * 4, num_e]; R in the paper
 
-    // ---- Port `mji` ----
+        // ---- Port `mji` ----
 
-    // In the official implementation (mace-torch):
-    // `mji` is the output tensor of `self.conv_tp`.
-    // `self.conv_tp` is an instance of `mace.modules.wrapper_ops.TensorProduct`.
-    // If I don't use cuda cuEQ or OEQ, `mace.modules.wrapper_ops.TensorProduct` is `e3nn.o3.TensorProduct`.
-    // `e3nn.o3.TensorProduct` is defined in `e3nn/o3/_tensor_product/_tensor_product.py`.
+        // In the official implementation (mace-torch):
+        // `mji` is the output tensor of `self.conv_tp`.
+        // `self.conv_tp` is an instance of `mace.modules.wrapper_ops.TensorProduct`.
+        // If I don't use cuda cuEQ or OEQ, `mace.modules.wrapper_ops.TensorProduct` is `e3nn.o3.TensorProduct`.
+        // `e3nn.o3.TensorProduct` is defined in `e3nn/o3/_tensor_product/_tensor_product.py`.
 
-    /*
-    print!("\x1b[94m");
-    model["interactions.0.conv_tp.weight"].print()?; // a blank tensor
-    print!("\x1b[39m");
-    std::io::stdout().flush()?;
-    */
+        /*
+        print!("\x1b[94m");
+        model["interactions.0.conv_tp.weight"].print()?; // a blank tensor
+        print!("\x1b[39m");
+        std::io::stdout().flush()?;
+        */
 
-    // ==== 2026-12-06 ====
+        // ==== 2026-12-06 ====
 
-    /*
-    // `node_feats[edge_index[0]]`
-    let x = {
-        // TODO: This is not elegant; Can I use tenferro slice and gather instead?
-        let mut colmaj = Vec::new();
-
-        for i in edge_index_origin.as_slice::<i32>()? {
-            // The "slice" in the above line (Rust slice) and
-            // the "slice" in the below line (tenferro slice operation) are different concepts.
-            let b = node_feats.slice(
-                SliceConfig {
-                    starts: vec![0, *i as usize],
-                    limits: vec![num_k, (*i as usize) + 1],
-                    strides: vec![1, 1],
-                },
-                engine,
-            )?; // [num_k, 1]
-
-            colmaj.extend_from_slice(b.as_slice::<f64>()?);
-        }
-
-        Tensor::from_vec_col_major(vec![num_k, num_e], colmaj)?
-    };
-    // edge_index_origin [num_e] -> returns i
-    // node_feats [num_k, num_i]
-    //
-    // x[k, e] = node_feats[k, edge_index_origin[e]]
-
-    print!(
-        "\x1b[91medge_index_origin\n{}\x1b[39m",
-        edge_index_origin.format()?
-    );
-    print!("\x1b[91mnode_feats\n{}\x1b[39m", node_feats.format()?);
-    print!("\x1b[91mx\n{}\x1b[39m", x.format()?);
-
-    */
-    let e_mji = runtime.with_eager_session(engine, |s| {
-        let edge_index_origin = s.constant_from(edge_index_origin.duplicate()?)?;
-
-        let x = s.gather(
+        // The sum over tilde-k in Eq. (8) in the paper
+        let x = session.gather(
             // node_feats: 'operand' in the XLA documentation
             &e_node_feats,
-            &edge_index_origin, // 'start_indices'
+            e_edge_index_origin, // 'start_indices'
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -1531,16 +1481,6 @@ fn calculate_interaction(
                 slice_sizes: vec![num_k, 1], // 'slice_sizes'
             },
         )?;
-        // Okay
-        // The `indices` (`edge_index_origin` here) is a
-        // 1 (index_vector_dim) dimensional tensor.
-        // Each content in `indices` is the index to
-        // a column (i.e., 1st index (0-based), collapsed_slice_dims).
-        // of `self` (`node_feats` here).
-        // Then for each content slice `self` accordingly with size `slice_sizes`.
-        //
-        // I haven't fully understood the API of CoreOps::gather
-        // but anyways I get the correct tensor (TODO)
 
         // About the docs.rs of `CoreOps::gather`, where is "the gather test"?
         //
@@ -1548,22 +1488,21 @@ fn calculate_interaction(
         // https://openxla.org/xla/operation_semantics#gather
         // https://openxla.org/stablehlo/spec#gather
 
-        // print!("\x1b[92mx_\n{}\x1b[39m", x_.format()?);
-
         // put `print(self._compiled_main_left_right.code) in `forward`
 
         // ==== 2026-12-09 ====
 
         // ==== 2026-12-10 ====
 
-        let mji = {
+        // The sum over j in Eq. (8) in the paper
+        let e_mji = {
             let x1 = x;
             let x2 = e_edge_attrs; // called "y" in Python e3nn source; Y in the paper
             let w = e_tp_weights; // called "real_weight" in Python e3nn source
 
             // ~~~~ slices of x2 ~~~~
 
-            let a0 = s.slice(
+            let a0 = session.slice(
                 x2,
                 SliceConfig {
                     starts: vec![0, 0],
@@ -1571,9 +1510,9 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let a0_ = s.reshape(&a0, [1, num_e])?;
+            let a0_ = session.reshape(&a0, [1, num_e])?;
 
-            let a1 = s.slice(
+            let a1 = session.slice(
                 x2,
                 SliceConfig {
                     starts: vec![1, 0],
@@ -1581,9 +1520,9 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let a1_ = s.reshape(&a1, [3, num_e])?;
+            let a1_ = session.reshape(&a1, [3, num_e])?;
 
-            let a2 = s.slice(
+            let a2 = session.slice(
                 x2,
                 SliceConfig {
                     starts: vec![4, 0],
@@ -1591,9 +1530,9 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let a2_ = s.reshape(&a2, [5, num_e])?;
+            let a2_ = session.reshape(&a2, [5, num_e])?;
 
-            let a3 = s.slice(
+            let a3 = session.slice(
                 x2,
                 SliceConfig {
                     starts: vec![9, 0],
@@ -1601,11 +1540,11 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let a3_ = s.reshape(&a3, [7, num_e])?;
+            let a3_ = session.reshape(&a3, [7, num_e])?;
 
             // ~~~~ slices of w ~~~~
 
-            let b0 = s.slice(
+            let b0 = session.slice(
                 &w,
                 SliceConfig {
                     starts: vec![0, 0],
@@ -1613,9 +1552,9 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let b0_ = s.reshape(&b0, [num_k, num_e])?;
+            let b0_ = session.reshape(&b0, [num_k, num_e])?;
 
-            let b1 = s.slice(
+            let b1 = session.slice(
                 &w,
                 SliceConfig {
                     starts: vec![num_k, 0],
@@ -1623,9 +1562,9 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let b1_ = s.reshape(&b1, [num_k, num_e])?;
+            let b1_ = session.reshape(&b1, [num_k, num_e])?;
 
-            let b2 = s.slice(
+            let b2 = session.slice(
                 &w,
                 SliceConfig {
                     starts: vec![num_k * 2, 0],
@@ -1633,9 +1572,9 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let b2_ = s.reshape(&b2, [num_k, num_e])?;
+            let b2_ = session.reshape(&b2, [num_k, num_e])?;
 
-            let b3 = s.slice(
+            let b3 = session.slice(
                 &w,
                 SliceConfig {
                     starts: vec![num_k * 3, 0],
@@ -1643,92 +1582,40 @@ fn calculate_interaction(
                     strides: vec![1, 1],
                 },
             )?;
-            let b3_ = s.reshape(&b3, [num_k, num_e])?;
+            let b3_ = session.reshape(&b3, [num_k, num_e])?;
 
             // ~~~~ einsums ~~~~
 
-            let c0 = s.einsum(&[&x1, &b0_], "ke,ke->ke")?;
-            let c0 = s.einsum(&[&c0, &a0_], "ke,me->mke")?;
-            let c0 = s.reshape(&c0, [num_k, num_e])?;
+            let c0 = session.einsum(&[&x1, &b0_], "ke,ke->ke")?;
+            let c0 = session.einsum(&[&c0, &a0_], "ke,me->mke")?;
+            let c0 = session.reshape(&c0, [num_k, num_e])?;
 
-            let c1 = s.einsum(&[&x1, &b1_], "ke,ke->ke")?;
-            let c1 = s.einsum(&[&c1, &a1_], "ke,me->mke")?;
-            let c1 = s.reshape(&c1, [num_k * 3, num_e])?;
+            let c1 = session.einsum(&[&x1, &b1_], "ke,ke->ke")?;
+            let c1 = session.einsum(&[&c1, &a1_], "ke,me->mke")?;
+            let c1 = session.reshape(&c1, [num_k * 3, num_e])?;
 
-            let c2 = s.einsum(&[&x1, &b2_], "ke,ke->ke")?;
-            let c2 = s.einsum(&[&c2, &a2_], "ke,me->mke")?;
-            let c2 = s.reshape(&c2, [num_k * 5, num_e])?;
+            let c2 = session.einsum(&[&x1, &b2_], "ke,ke->ke")?;
+            let c2 = session.einsum(&[&c2, &a2_], "ke,me->mke")?;
+            let c2 = session.reshape(&c2, [num_k * 5, num_e])?;
 
-            let c3 = s.einsum(&[&x1, &b3_], "ke,ke->ke")?;
-            let c3 = s.einsum(&[&c3, &a3_], "ke,me->mke")?;
-            let c3 = s.reshape(&c3, [num_k * 7, num_e])?;
+            let c3 = session.einsum(&[&x1, &b3_], "ke,ke->ke")?;
+            let c3 = session.einsum(&[&c3, &a3_], "ke,me->mke")?;
+            let c3 = session.reshape(&c3, [num_k * 7, num_e])?;
 
-            s.concatenate(&[&c0, &c1, &c2, &c3], 0) // [num_k * 16, num_e]
+            session.concatenate(&[&c0, &c1, &c2, &c3], 0)? // [num_k * 16, num_e]
         };
-        // Finally I have mji
-        // ??? in the paper? The name `mji` implies it's Eq. (11)?
-        //
-        mji
-    })?;
 
-    // ==== 2026-11-11 ====
+        // ==== 2026-11-11 ====
 
-    // ---- Port `message` ----
+        // ---- Port `message` ----
 
-    // (colmaj)
-    // `message` [2048, num_i] is the return value of `mace.tools.scatter_sum`.
-    // `scatter_sum` takes tensor arguments:
-    //  - `src=mji` [2048, num_e(130)]
-    //  - `index=edge_index[1]` [num_e(130)]
-    //  - `dim=0`
-    //  - `dim_size=node_feats.shape[0]`, which is num_i(12).
-
-    // Perhaps this is the "message-passing"
-
-    let e_message = runtime.with_eager_session(engine, |s| {
-        /*
-        let index = index.broadcast_in_dim(&[2048, num_e], &[1], engine)?; // [2048, num_e]
-        println!("index");
-        index.print()?;
-        */
-
-        let src = e_mji;
-
-        /*
-        let x = Tensor::zeros(DType::F64, vec![num_i, 2048])?;
-        let x = x
-        */
-        /*
-        // `scatter_sum` operation
-        // consider Using `scatter` of tenferro TODO!
-        let mut colmaj = Vec::new();
-        for idx_config_atoms in 0..num_i {
-            for idx_j in 0..(16 * num_k) {
-                let mut value = 0.0;
-                for (idx_edges, idx_config_atoms_) in
-                    edge_index_target.as_slice::<i32>()?.iter().enumerate()
-                {
-                    if (*idx_config_atoms_ as usize) == idx_config_atoms {
-                        value += src.get(&[idx_j, idx_edges])?;
-                    }
-                }
-                colmaj.push(value);
-            }
-        }
-        let message = Tensor::from_vec_col_major(vec![16 * num_k, num_i], colmaj)?;
-        // success!
-        // my triple for loops is not elegant though TODO
-        // And it might cause issues for autodiff, which I may use for force calculation later.
-
-        println!("edge_index_target");
-        edge_index_target.print()?;
-
-        println!("src");
-        src.print()?;
-
-        println!("message");
-        message.print()?;
-        */
+        // (colmaj)
+        // `message` [2048, num_i] is the return value of `mace.tools.scatter_sum`.
+        // `scatter_sum` takes tensor arguments:
+        //  - `src=mji` [2048, num_e(130)]
+        //  - `index=edge_index[1]` [num_e(130)]
+        //  - `dim=0`
+        //  - `dim_size=node_feats.shape[0]`, which is num_i(12).
 
         // scatter
         // docs.rs tenferro-runtime: What is the "`scatter` tests`?
@@ -1739,14 +1626,12 @@ fn calculate_interaction(
         //
         // message[j, i] = ∑_e src[j, e] δ(edge_index_target[e], i)
 
-        let edge_index_target = s.constant_from(edge_index_target.duplicate()?)?;
+        let z = session.constant_from(Tensor::zeros(DType::F64, vec![num_k * 16, num_i])?)?;
 
-        let z = s.constant_from(Tensor::zeros(DType::F64, vec![num_k * 16, num_i])?)?;
-
-        let message = s.scatter(
+        let message = session.scatter(
             &z,
-            &edge_index_target,
-            &src,
+            e_edge_index_target,
+            &e_mji,
             ScatterConfig {
                 update_window_dims: vec![0],
                 inserted_window_dims: vec![1],
@@ -1766,8 +1651,9 @@ fn calculate_interaction(
         // ---- Port `self.linear(message) / self.avg_num_neighbors` ----
         // Compiled graph on e3 again
         // a0 to a3: ϕ in the "Deep Dive" notebook
+        // A in the paper
 
-        let a0 = s.slice(
+        let a0 = session.slice(
             &message,
             SliceConfig {
                 starts: vec![0, 0],
@@ -1775,9 +1661,9 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
         )?;
-        let a0 = s.reshape(&a0, [1, num_k, num_i])?;
+        let a0 = session.reshape(&a0, [1, num_k, num_i])?;
 
-        let a1 = s.slice(
+        let a1 = session.slice(
             &message,
             SliceConfig {
                 starts: vec![num_k, 0],
@@ -1785,9 +1671,9 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
         )?;
-        let a1 = s.reshape(&a1, [3, num_k, num_i])?;
+        let a1 = session.reshape(&a1, [3, num_k, num_i])?;
 
-        let a2 = s.slice(
+        let a2 = session.slice(
             &message,
             SliceConfig {
                 starts: vec![num_k * 4, 0],
@@ -1795,9 +1681,9 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
         )?;
-        let a2 = s.reshape(&a2, [5, num_k, num_i])?;
+        let a2 = session.reshape(&a2, [5, num_k, num_i])?;
 
-        let a3 = s.slice(
+        let a3 = session.slice(
             &message,
             SliceConfig {
                 starts: vec![num_k * 9, 0],
@@ -1805,13 +1691,13 @@ fn calculate_interaction(
                 strides: vec![1, 1],
             },
         )?;
-        let a3 = s.reshape(&a3, [7, num_k, num_i])?;
+        let a3 = session.reshape(&a3, [7, num_k, num_i])?;
 
         // ~+~+~+~
 
         // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook
 
-        let b0 = s.slice(
+        let b0 = session.slice(
             &layer.interaction_linear_weight,
             SliceConfig {
                 starts: vec![0],
@@ -1819,9 +1705,9 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
-        let b0 = s.reshape(&b0, [num_k, num_k])?;
+        let b0 = session.reshape(&b0, [num_k, num_k])?;
 
-        let b1 = s.slice(
+        let b1 = session.slice(
             &layer.interaction_linear_weight,
             SliceConfig {
                 starts: vec![num_k * num_k],
@@ -1829,9 +1715,9 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
-        let b1 = s.reshape(&b1, [num_k, num_k])?;
+        let b1 = session.reshape(&b1, [num_k, num_k])?;
 
-        let b2 = s.slice(
+        let b2 = session.slice(
             &layer.interaction_linear_weight,
             SliceConfig {
                 starts: vec![num_k * num_k * 2],
@@ -1839,9 +1725,9 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
-        let b2 = s.reshape(&b2, [num_k, num_k])?;
+        let b2 = session.reshape(&b2, [num_k, num_k])?;
 
-        let b3 = s.slice(
+        let b3 = session.slice(
             &layer.interaction_linear_weight,
             SliceConfig {
                 starts: vec![num_k * num_k * 3],
@@ -1849,14 +1735,14 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
-        let b3 = s.reshape(&b3, [num_k, num_k])?;
+        let b3 = session.reshape(&b3, [num_k, num_k])?;
 
         // =-=-=-=-=-=-=
 
-        let a0 = s.scale_real(&a0, 1.0 / (num_k as f64).sqrt())?; // [1, num_k, num_i]
-        let a1 = s.scale_real(&a1, 1.0 / (num_k as f64).sqrt())?; // [3, num_k, num_i]
-        let a2 = s.scale_real(&a2, 1.0 / (num_k as f64).sqrt())?; // [5, num_k, num_i]
-        let a3 = s.scale_real(&a3, 1.0 / (num_k as f64).sqrt())?; // [7, num_k, num_i]
+        let a0 = session.scale_real(&a0, 1.0 / (num_k as f64).sqrt())?; // [1, num_k, num_i]
+        let a1 = session.scale_real(&a1, 1.0 / (num_k as f64).sqrt())?; // [3, num_k, num_i]
+        let a2 = session.scale_real(&a2, 1.0 / (num_k as f64).sqrt())?; // [5, num_k, num_i]
+        let a3 = session.scale_real(&a3, 1.0 / (num_k as f64).sqrt())?; // [7, num_k, num_i]
 
         // =-=-=-=-=-=-=
 
@@ -1868,25 +1754,23 @@ fn calculate_interaction(
         // ```
 
         // But I'm computing in colmaj!
-        let x0 = s.einsum(&[&b0, &a0], "Kk,mki->mKi")?; // [1, num_k, num_i]
-        let x1 = s.einsum(&[&b1, &a1], "Kk,mki->mKi")?; // [3, num_k, num_i]
-        let x2 = s.einsum(&[&b2, &a2], "Kk,mki->mKi")?; // [5, num_k, num_i]
-        let x3 = s.einsum(&[&b3, &a3], "Kk,mki->mKi")?; // [7, num_k, num_i]
+        let x0 = session.einsum(&[&b0, &a0], "Kk,mki->mKi")?; // [1, num_k, num_i]
+        let x1 = session.einsum(&[&b1, &a1], "Kk,mki->mKi")?; // [3, num_k, num_i]
+        let x2 = session.einsum(&[&b2, &a2], "Kk,mki->mKi")?; // [5, num_k, num_i]
+        let x3 = session.einsum(&[&b3, &a3], "Kk,mki->mKi")?; // [7, num_k, num_i]
 
         // TODO: By the way, where is η?
 
-        let y = s.concatenate(&[&x0, &x1, &x2, &x3], 0)?;
+        let y = session.concatenate(&[&x0, &x1, &x2, &x3], 0)?;
 
-        s.div(&y, &layer.avg_num_neighbors) // [16, num_k, num_i]
-    })?;
+        session.div(&y, &layer.avg_num_neighbors) // [16, num_k, num_i]
 
-    /*
-    // Why not reshape!
-    let result = message.reshape(&[16, 128, num_i], engine)?;
-    // Because it's wrong TODO
-    */
-
-    Ok(e_message)
+        /*
+        // Why not reshape!
+        let result = message.reshape(&[16, 128, num_i], engine)?;
+        // Because it'session wrong TODO
+        */
+    })
 }
 
 // Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
