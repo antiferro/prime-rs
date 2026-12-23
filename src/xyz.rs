@@ -380,10 +380,7 @@ mod tests {
         Molecule {
             num_atoms: 3,
             key_value_pairs: vec![
-                (
-                    String::from("MACE_energy"),
-                    String::from("-10.000000000000000"),
-                ),
+                (String::from("MACE_energy"), String::from("-10.0")),
                 (String::from("pbc"), String::from("F F F")),
             ],
             properties: vec![
@@ -498,7 +495,7 @@ mod tests {
             .unwrap();
         let expected_file_content = b"\
             3\n\
-            Properties=species:S:1:pos:R:3:MACE_forces:R:3 MACE_energy=-10.000000000000000 pbc=\"F F F\"\n\
+            Properties=species:S:1:pos:R:3:MACE_forces:R:3 MACE_energy=-10.0 pbc=\"F F F\"\n\
             H       -0.80000000      -0.60000000       0.00000000       1.00000000       0.50000000       0.00000000\n\
             O        0.00000000       0.00000000       0.00000000       0.00000000      -1.00000000       0.00000000\n\
             H        0.80000000      -0.60000000       0.00000000      -1.00000000       0.50000000       0.00000000\n\
