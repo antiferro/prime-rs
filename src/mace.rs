@@ -34,6 +34,16 @@ use crate::xyz::{Molecule, Property};
 // 5. Now I obtain the number.
 // Again I couldn't find the number in the converted .model file (.safetensors file)
 // and I'm not sure what's perticularly special with this number... [TODO]
+//
+// 2026-12-23
+// < e3nn/e3nn/math/_normalize_activation.py >
+// `cst` is the result of `moment` with `f` (which is in my case `silu` x/(1 + e^-x)).
+// According to the docstring of `moment`, it
+// "compute[s] n th moment for z normal".
+// And inside the code it calculates the
+// mean of a million random number sampled from `f`.
+// Something monte-carloish calculation is going on to yield this value.
+// Can I get this MAGIC_1679 value analytically instead? TODO
 const MAGIC_1679: f64 = 1.679_176_792_398_941_8;
 
 pub fn run(
