@@ -1301,7 +1301,7 @@ fn calculate_product(
         let result = session.einsum(&[weight, &e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
 
         // Eq. (12) in the paper
-        session.add(&result, e_sc)
+        session.add(&result, e_sc) // [num_k, num_i]
     })
 }
 
@@ -1314,18 +1314,18 @@ fn calculate_sc(
     num_k: usize,
     runtime: &Arc<EagerRuntime>,
     to_z: &EagerTensor,
-) -> Result<EagerTensor, Box<dyn Error>> {
-    // `sc` is the result tensor of `self.skip_tp`.
-    // `self.skip_tp` is an instance of `mace.modules.wrapper_ops.FullyConnectedTensorProduct`.
-    // `mace.modules.wrapper_ops.FullyConnectedTensorProduct` is an wrapper around `e3nn.o3.FullyConnectedTensorProduct`
-    // (e3nn/o3/_tensor_product/_sub.py).
-    // `e3nn.o3.FullyConnectedTensorProduct` is a subclass of `e3nn.o3.TensorProduct`
+) -> tenferro_ad::Result<EagerTensor> {
+    runtime.with_eager_session(engine, |session| {
+        // `sc` is the result tensor of `self.skip_tp`.
+        // `self.skip_tp` is an instance of `mace.modules.wrapper_ops.FullyConnectedTensorProduct`.
+        // `mace.modules.wrapper_ops.FullyConnectedTensorProduct` is an wrapper around `e3nn.o3.FullyConnectedTensorProduct`
+        // (e3nn/o3/_tensor_product/_sub.py).
+        // `e3nn.o3.FullyConnectedTensorProduct` is a subclass of `e3nn.o3.TensorProduct`
 
-    // The capital indices L and M are present in the paper
-    // but they are missing in my code ?
+        // The capital indices L and M are present in the paper
+        // but they are missing in my code ?
 
-    // The second term of Eq. (12) in the paper
-    let x = runtime.with_eager_session(engine, |session| {
+        // The second term of Eq. (12) in the paper
         let weight = &layer.skip_tp_weight; // [num_k*num_z*num_k]
         let weight = &session.reshape(weight, [num_k, model.num_z, num_k])?; // [num_k, num_z, num_k]
         let weight = &session.scale_real(weight, 1.0 / ((model.num_z * num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
@@ -1341,9 +1341,8 @@ fn calculate_sc(
             },
         )?; // [num_k, num_i, num_k]
 
-        session.einsum(&[e_node_feats, weight], "ki,Kik->Ki")
-    })?; // [num_k, num_i]
-    Ok(x)
+        session.einsum(&[e_node_feats, weight], "ki,Kik->Ki") // [num_k, num_i]
+    })
 }
 
 #[allow(clippy::too_many_arguments)] // TODO
