@@ -71,7 +71,14 @@ fn evaluate(
     };
     let positions = runtime.variable_from(positions)?; // [3, num_i] // r_i in the paper
 
-    let config_atomic_numbers = {
+    // Note the number z is not exactly the usual atomic number Z.
+    // It's just an Id to a atom species
+    // so if, helium is not supported by the model,
+    // z=0 is hydrogen and z=1 is lithium (not helium) etc..
+    // Actually, the order is also not guaranteed (larger z might not mean larger Z)
+    //
+    // to_z [num_i] -> z
+    let to_z = {
         let periodic_table = "
             H                                                                                            He
             Li Be                                                                         B  C  N  O  F  Ne
@@ -89,31 +96,6 @@ fn evaluate(
             element_symbol_to_atomic_number.insert(String::from(element_symbol), atomic_number);
         }
 
-        let mut colmaj = Vec::new();
-        let Property::String(species) = molecule
-            .get_property("species")
-            .ok_or("property `species` is missing")?
-        else {
-            return Err("property `species` isn’t `Property::String`".into());
-        };
-        for element in species.iter() {
-            let atomic_number = element_symbol_to_atomic_number
-                .get(element)
-                .ok_or(format!("foobar {element}"))?;
-            colmaj.push(*atomic_number);
-        }
-
-        Tensor::from_vec_col_major(vec![num_i], colmaj)?
-    }; // [num_i] // z_i in the paper
-
-    // Note the number z is not exactly the usual atomic number Z.
-    // It's just an Id to a atom species
-    // so if, helium is not supported by the model,
-    // z=0 is hydrogen and z=1 is lithium (not helium) etc..
-    // Actually, the order is also not guaranteed (larger z might not mean larger Z)
-    //
-    // to_z [num_i] -> z
-    let to_z = {
         let atomic_number_to_z: HashMap<i64, i64> = model
             .atomic_numbers
             .tensor_read()
@@ -124,11 +106,23 @@ fn evaluate(
             .map(|(z, atomic_number)| (*atomic_number, z as i64))
             .collect();
 
+        let Property::String(species) = molecule
+            .get_property("species")
+            .ok_or("property `species` is missing")?
+        else {
+            return Err("property `species` isn’t `Property::String`".into());
+        };
+
         let mut colmaj = Vec::new();
-        for atomic_number in config_atomic_numbers.iter()? {
+        for element in species.iter() {
+            let atomic_number = element_symbol_to_atomic_number
+                .get(element)
+                .ok_or(format!("the engine doesn’t recognize element {element:?}"))?;
+
             let z = atomic_number_to_z.get(atomic_number).ok_or(format!(
-                "atomic number {atomic_number:?} is not supported by the model"
+                "element {element:?} (atomic number {atomic_number}) is not supported by the model"
             ))?;
+
             colmaj.push(*z);
         }
         Tensor::from_vec_col_major(vec![num_i], colmaj)?
