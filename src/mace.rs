@@ -78,7 +78,7 @@ pub fn evaluate(
             colmaj.push(atom.z);
         }
         */
-        let Property::Real(colmaj) = molecule.get_atom_property("pos").unwrap().clone() else {
+        let Property::Real(colmaj) = molecule.get_property("pos").unwrap().clone() else {
             panic!()
         };
         Tensor::from_vec_col_major(vec![3, num_i], colmaj)?
@@ -110,8 +110,7 @@ pub fn evaluate(
         ]);
 
         let mut colmaj = Vec::new();
-        let Property::String(species) = molecule.get_atom_property("species").unwrap().clone()
-        else {
+        let Property::String(species) = molecule.get_property("species").unwrap().clone() else {
             panic!()
         };
         for element in species.iter() {
@@ -347,7 +346,7 @@ pub fn evaluate(
         for (index1, atom1) in molecule.atoms.iter().enumerate() {
             for (index2, atom2) in molecule.atoms.iter().enumerate() {
         */
-        let Property::Real(pos) = molecule.get_atom_property("pos").unwrap().clone() else {
+        let Property::Real(pos) = molecule.get_property("pos").unwrap().clone() else {
             panic!()
         };
         for index1 in 0..num_i {
@@ -1993,3 +1992,61 @@ fn calculate_interaction(
 - “the paper”: <https://proceedings.neurips.cc/paper_files/paper/2022/file/4a36c3c51af11ed9f34615b81edb5bbc-Paper-Conference.pdf> (arXiv version https://arxiv.org/abs/2206.07697)
 - <https://github.com/e3nn/e3nn>
 */
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::iter::zip;
+    use std::path::Path;
+
+    use antiferro_safetensors::load_safetensors_permuted;
+
+    use crate::xyz::read_xyz_file;
+
+    // Verify the evaluation results of my engine with that of mace-torch, the reference
+    // implementation.
+    #[test]
+    fn test() {
+        let path = Path::new("oracle");
+        if !path.try_exists().unwrap() {
+            // If directory `oracle` doesn’t exist, don’t run the test.
+            // To run the test, first generate the test oracle with `oracle.py`.
+            return;
+        }
+
+        let mut tensors = load_safetensors_permuted(&path.join("mp-small.safetensors")).unwrap();
+        let mut molecules = read_xyz_file(&path.join("mp-small.xyz")).unwrap();
+
+        let runtime = EagerRuntime::new().unwrap();
+        let model = Model::new(&mut tensors, &runtime).unwrap();
+        let mut engine = CpuEngine::serial();
+        for molecule in molecules.iter_mut() {
+            evaluate(&mut *molecule, &runtime, &model, &mut engine).unwrap();
+
+            // ase, the package that mace-torch uses to write .xyz, writes properties with 8 digits
+            // after the decimal point.
+            let epsilon = 1e-8;
+
+            let my_energy: f64 = molecule.get_value("MACE_energy").unwrap().parse().unwrap();
+            let oracle_energy: f64 = molecule.get_value("energy").unwrap().parse().unwrap();
+            assert!(
+                (my_energy - oracle_energy).abs() < epsilon,
+                "{my_energy} {oracle_energy}"
+            );
+
+            let Property::Real(my_forces) = molecule.get_property("MACE_forces").unwrap() else {
+                panic!()
+            };
+            let Property::Real(oracle_forces) = molecule.get_property("forces").unwrap() else {
+                panic!()
+            };
+            for (my_force, oracle_force) in zip(my_forces, oracle_forces) {
+                assert!(
+                    (my_force - oracle_force).abs() < epsilon,
+                    "{my_force} {oracle_force}"
+                );
+            }
+        }
+    }
+}

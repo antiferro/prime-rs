@@ -273,7 +273,17 @@ impl Molecule {
         Ok(())
     }
 
-    pub fn get_atom_property(&self, target_key: &str) -> Option<&Property> {
+    #[allow(dead_code)] // Used only by the test.
+    pub fn get_value(&self, target_key: &str) -> Option<&String> {
+        for (key, value) in self.key_value_pairs.iter() {
+            if key == target_key {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    pub fn get_property(&self, target_key: &str) -> Option<&Property> {
         for (key, property) in self.properties.iter() {
             if key == target_key {
                 return Some(property);
