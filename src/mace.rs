@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 
-use antiferro_pretty::Pretty;
 use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EagerEinsumOps;
@@ -191,18 +190,6 @@ fn evaluate(
         )
     })?; // [num_i]
 
-    /* [2026-12-23]
-    e_node_e0.tensor_read().as_tensor().unwrap().print()?;
-
-    let e_node_e0 = runtime.with_eager_session(engine, |s| {
-        s.einsum(&[&model.atomic_energies, &e_node_attrs], "k,ki->i")
-    })?;
-    // TODO: Consider using tenferro's `scatter` etc.
-    // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.
-
-    e_node_e0.tensor_read().as_tensor().unwrap().print()?;
-    */
-
     // ---- Port `e0` ----
 
     // `scatter_sum` is defined in `mace/tools/scatter`.
@@ -334,13 +321,24 @@ fn evaluate(
     // let num_k = model.node_embedding_linear_weight.shape()[0] / model.num_z;
     let num_k = 128; // TODO: Do not hardcode
 
+    // e_node_feats[k, i] = weight[k, to_z[i]]
     let mut e_node_feats = runtime.with_eager_session(engine, |session| {
-        let weight = session.reshape(&model.node_embedding_linear_weight, [num_k, model.num_z])?; // [num_k, num_z] // ??? in the paper
+        let weight = &model.node_embedding_linear_weight; // [num_k*num_z]
+        let weight = &session.reshape(weight, [num_k, model.num_z])?; // [num_k, num_z]
+        let weight = &session.scale_real(weight, 1.0 / (model.num_z as f64).sqrt())?; // [num_k, num_z]
 
-        let a = session.scale_real(&e_node_attrs, 1.0 / (model.num_z as f64).sqrt())?; // [num_z, num_i]
-
-        session.einsum(&[&a, &weight], "ki,nk->ni") // [num_k, num_i] // ??? in the paper
-    })?;
+        session.gather(
+            weight,
+            &to_z,
+            GatherConfig {
+                offset_dims: vec![0],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![num_k, 1],
+            },
+        )
+    })?; // [num_k, num_i]
 
     // ---- Port edge_attrs ----
 
@@ -760,15 +758,8 @@ fn evaluate(
         // sc.print()?; // [128, num_i]
         //
 
-        e_node_feats = calculate_product(
-            &e_node_feats_,
-            &e_node_attrs,
-            engine,
-            num_k,
-            &e_sc,
-            layer,
-            runtime,
-        )?;
+        e_node_feats =
+            calculate_product(&e_node_feats_, engine, num_k, &e_sc, layer, runtime, &to_z)?;
 
         // node_feats.print()?; // [128, num_i]
 
@@ -1246,12 +1237,12 @@ fn evaluate(
 
 fn calculate_product(
     e_node_feats: &EagerTensor,
-    e_node_attrs: &EagerTensor,
     engine: &mut CpuEngine,
     num_k: usize,
     e_sc: &EagerTensor,
     layer: &Layer,
     runtime: &Arc<EagerRuntime>,
+    to_z: &EagerTensor,
 ) -> Result<EagerTensor, Box<dyn Error>> {
     // ---- port self.symmetric_contractions ----
 
@@ -1265,89 +1256,65 @@ fn calculate_product(
     // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
     //
 
-    // Eq. (10) and Eq. (11) in the paper
-    // Algorithm 1 in the paper
-    let e_node_feats = runtime.with_eager_session(engine, |s| {
+    // Eq. (10) and (11), and Algorithm 1 in the paper
+    let e_node_feats = runtime.with_eager_session(engine, |session| {
         // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
         // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
         // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
         // The "pseudocode" actually works as a valid python somehow.
 
-        // let correlation = 3; // ~ self.correlation; TODO: I have no idea why it's three at now.
+        // The ν=1 term in the paper
+        let weight = &layer.symmetric_contractions_contractions_0_weights_max; // [num_k, 23, num_z]
+        let weight = &session.gather(
+            weight,
+            to_z,
+            GatherConfig {
+                offset_dims: vec![0, 1],
+                collapsed_slice_dims: vec![2],
+                start_index_map: vec![2],
+                index_vector_dim: 1,
+                slice_sizes: vec![num_k, 23, 1],
+            },
+        )?; // [num_k, 23, num_i]
+        let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_3; // [23, 16, 16, 16]
+        let out = session.einsum(&[weight, u_matrix], "kηi,ηαβγ->αβγki")?; // [16, 16, 16, num_k, num_i]
+        let out = session.einsum(&[e_node_feats, &out], "αki,αβγki->βγki")?; // [16, 16, num_k, num_i]
 
-        // ---- The ν = 3 term of Eq (11) in the paper ----
+        // The ν=2 term in the paper
+        let weight = &layer.symmetric_contractions_contractions_0_weights_0; // [num_k, 4, num_z]
+        let weight = &session.gather(
+            weight,
+            to_z,
+            GatherConfig {
+                offset_dims: vec![0, 1],
+                collapsed_slice_dims: vec![2],
+                start_index_map: vec![2],
+                index_vector_dim: 1,
+                slice_sizes: vec![num_k, 4, 1],
+            },
+        )?; // [num_k, 4, num_i]
+        let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_2; // [4, 16, 16]
+        let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηαβ->αβki")?; // [16, 16, num_k, num_i]
+        let out = session.add(&out, &c_tensor)?; // [16, 16, num_k, num_i]
+        let out = session.einsum(&[e_node_feats, &out], "αki,αβki->βki")?; // [16, num_k, num_i]
 
-        let c_tensor = s.einsum(
-            &[
-                &layer.symmetric_contractions_contractions_0_u_matrix_3, // [23, 16, 16, 16]
-                &layer.symmetric_contractions_contractions_0_weights_max, // [num_k, 23, num_z]
-                e_node_attrs,                                            // [num_z, num_i]
-            ],
-            "ηαβγ,kηz,zi->αβγki",
-        )?;
-
-        let out = s.einsum(&[e_node_feats, &c_tensor], "αki,αβγki->βγki")?;
-        // Now I see the pattern among nu=3, 2, and 1
-
-        // ==== 2026-12-15 ====
-
-        // contract_weights; .code again
-
-        // TODO: 2 is at least for MACE-MP-0a-small.
-        // I've not checked the other models yet and the number may or may not vary.
-        // let loop_times = 2;
-
-        // ---- The ν = 2 term of Eq (11) in the paper ----
-
-        // let i = 0;
-
-        /*
-        let x__ = &model[&format!(
-            "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
-            correlation - i - 1
-        )];
-        */
-
-        let c_tensor = s.einsum(
-            &[
-                &layer.symmetric_contractions_contractions_0_u_matrix_2, // [4, 16, 16]
-                &layer.symmetric_contractions_contractions_0_weights_0,  // [num_k, 4, num_z]
-                e_node_attrs,                                            // [num_z, num_i]
-            ],
-            "ηαβ,kηz,zi->αβki",
-        )?;
-
-        let c_tensor = s.add(&c_tensor, &out)?;
-
-        // print(contract_features.code)
-        // It's just an einsum
-        let out = s.einsum(&[e_node_feats, &c_tensor], "αki,αβki->βki")?;
-
-        // ---- The ν = 1 term of the Eq (11) in the paper ----
-
-        // let i = 1;
-
-        /*
-        let x__ = &model[&format!(
-            "products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{}",
-            correlation - i - 1
-        )];
-        */
-
-        let c_tensor = s.einsum(
-            &[
-                &layer.symmetric_contractions_contractions_0_u_matrix_1, // [1, 16]
-                &layer.symmetric_contractions_contractions_0_weights_1,  // [num_k, 1, num_z]
-                e_node_attrs,                                            // [num_z, num_i]
-            ],
-            "ηα,kηz,zi->αki",
-        )?;
-
-        let c_tensor = s.add(&c_tensor, &out)?;
-
-        // print(contract_features.code)
-        // It's just an einsum again
-        s.einsum(&[e_node_feats, &c_tensor], "αki,αki->ki")
+        // The ν=1 term in the paper
+        let weight = &layer.symmetric_contractions_contractions_0_weights_1; // [num_k, 1, num_z]
+        let weight = &session.gather(
+            weight,
+            to_z,
+            GatherConfig {
+                offset_dims: vec![0, 1],
+                collapsed_slice_dims: vec![2],
+                start_index_map: vec![2],
+                index_vector_dim: 1,
+                slice_sizes: vec![num_k, 1, 1],
+            },
+        )?; // [num_k, 1, num_i]
+        let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_1; // [1, 16]
+        let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηα->αki")?; // [16, num_k, num_i]
+        let out = session.add(&out, &c_tensor)?; // [16, num_k, num_i]
+        session.einsum(&[e_node_feats, &out], "αki,αki->ki")
 
         // 23, 4, 1? => probably numbers of clebsch-gordan coefficients. TODO
         // 1 + 2*2 + 3*3 + 3*3 = 23
