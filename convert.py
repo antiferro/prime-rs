@@ -11,8 +11,10 @@ from argparse import ArgumentParser
 from pathlib import Path
 from warnings import catch_warnings
 
-from mace.calculators import mace_mp
 from safetensors.torch import save_file
+
+with catch_warnings(action="ignore"):
+    from mace.calculators import mace_mp
 
 
 def _main() -> None:
@@ -29,13 +31,14 @@ def _main() -> None:
     parser.add_argument("output", type=Path, help="The path to write .safetensor to")
     args = parser.parse_args()
 
-    calc = mace_mp(model=args.model, default_dtype="float64")
+    with catch_warnings(action="ignore"):
+        calc = mace_mp(model=args.model, default_dtype="float64")
 
     model = calc.models[0]
     tensors = dict(model.named_parameters()) | dict(model.named_buffers())
     save_file(tensors, args.output)
 
-    print(f"Model converted successfully and saved to {args.out_path}.")
+    print(f"Model converted successfully and saved to {args.output}.")
 
 
 if __name__ == "__main__":
