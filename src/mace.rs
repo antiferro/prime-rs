@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 
+use antiferro_pretty::Pretty;
 use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EagerEinsumOps;
@@ -131,6 +132,35 @@ fn evaluate(
     }; // [num_z, num_i] // h^(0) in the paper
     let e_node_attrs = runtime.constant_from(node_attrs)?;
 
+    // Note the number z is not exactly the usual atomic number Z.
+    // It's just an Id to a atom species
+    // so if, helium is not supported by the model,
+    // z=0 is hydrogen and z=1 is lithium (not helium) etc..
+    // Actually, the order is also not guaranteed (larger z might not mean larger Z)
+    //
+    // to_z [num_i] -> z
+    let to_z = {
+        let atomic_number_to_z: HashMap<i64, i64> = model
+            .atomic_numbers
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .iter()?
+            .enumerate()
+            .map(|(z, atomic_number)| (*atomic_number, z as i64))
+            .collect();
+
+        let mut colmaj = Vec::new();
+        for atomic_number in config_atomic_numbers.iter()? {
+            let z = atomic_number_to_z.get(atomic_number).ok_or(format!(
+                "atomic number {atomic_number:?} is not supported by the model"
+            ))?;
+            colmaj.push(*z);
+        }
+        Tensor::from_vec_col_major(vec![num_i], colmaj)?
+    };
+    let to_z = runtime.constant_from(to_z)?; // [num_i]
+
     // ---- Port `node_e0` ----
 
     // `ScaleShiftMACE` is decended from `MACE`.
@@ -141,11 +171,37 @@ fn evaluate(
     // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
     // (actually a colvec becomes a rowvec in PyTorch).
 
+    // model.atomic_energies.tensor_read().as_tensor().unwrap().print()?;
+
+    // model.atomic_energies [num_k]
+    // e_node_e0 [num_i]
+    //
+    // e_node_e0[i] = model.atomic_energies[to_z[i]]
+    let e_node_e0 = runtime.with_eager_session(engine, |session| {
+        session.gather(
+            &model.atomic_energies,
+            &to_z,
+            GatherConfig {
+                offset_dims: vec![],
+                collapsed_slice_dims: vec![0],
+                start_index_map: vec![0],
+                index_vector_dim: 1,
+                slice_sizes: vec![1],
+            },
+        )
+    })?; // [num_i]
+
+    /* [2026-12-23]
+    e_node_e0.tensor_read().as_tensor().unwrap().print()?;
+
     let e_node_e0 = runtime.with_eager_session(engine, |s| {
         s.einsum(&[&model.atomic_energies, &e_node_attrs], "k,ki->i")
     })?;
     // TODO: Consider using tenferro's `scatter` etc.
     // instead of constructing `node_attrs` first then matmul it with `atomic_energies`.
+
+    e_node_e0.tensor_read().as_tensor().unwrap().print()?;
+    */
 
     // ---- Port `e0` ----
 
