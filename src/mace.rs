@@ -106,31 +106,6 @@ fn evaluate(
         Tensor::from_vec_col_major(vec![num_i], colmaj)?
     }; // [num_i] // z_i in the paper
 
-    let node_attrs = {
-        // TODO: Consider using tenferro `scatter`.
-
-        let mut colmaj = Vec::new();
-        for config_atomic_number in config_atomic_numbers.as_slice::<i64>()? {
-            for atomic_number in model
-                .atomic_numbers
-                .tensor_read()
-                .as_tensor()
-                .unwrap()
-                .as_slice::<i64>()?
-            {
-                let onehot_value = if config_atomic_number == atomic_number {
-                    1.0
-                } else {
-                    0.0
-                };
-                colmaj.push(onehot_value);
-            }
-        }
-
-        Tensor::from_vec_col_major(vec![model.num_z, num_i], colmaj)?
-    }; // [num_z, num_i] // h^(0) in the paper
-    let e_node_attrs = runtime.constant_from(node_attrs)?;
-
     // Note the number z is not exactly the usual atomic number Z.
     // It's just an Id to a atom species
     // so if, helium is not supported by the model,
@@ -730,15 +705,7 @@ fn evaluate(
 
     for layer in model.layers.iter() {
         // The second term of the RHS of Eq. (12) in the paper
-        let e_sc = calculate_sc(
-            &e_node_feats,
-            &e_node_attrs,
-            layer,
-            model,
-            engine,
-            num_k,
-            runtime,
-        )?;
+        let e_sc = calculate_sc(&e_node_feats, layer, model, engine, num_k, runtime, &to_z)?;
 
         let e_node_feats_ = calculate_interaction(
             &e_node_feats,
@@ -1353,12 +1320,12 @@ fn calculate_product(
 #[allow(clippy::too_many_arguments)] // TODO
 fn calculate_sc(
     e_node_feats: &EagerTensor,
-    e_node_attrs: &EagerTensor,
     layer: &Layer,
     model: &Model,
     engine: &mut CpuEngine,
     num_k: usize,
     runtime: &Arc<EagerRuntime>,
+    to_z: &EagerTensor,
 ) -> Result<EagerTensor, Box<dyn Error>> {
     // `sc` is the result tensor of `self.skip_tp`.
     // `self.skip_tp` is an instance of `mace.modules.wrapper_ops.FullyConnectedTensorProduct`.
@@ -1369,29 +1336,24 @@ fn calculate_sc(
     // The capital indices L and M are present in the paper
     // but they are missing in my code ?
 
-    // STUDY
-    // {
-    //     e_node_attrs
-    //         .tensor_read()
-    //         .as_tensor()
-    //         .unwrap()
-    //         .print()
-    //         .unwrap();
-    // }
-    // My earlier comment:
-    // > Maybe the paper omits the "z_i" index for "h", because it already has "i" index.
-    //
-    // Remember e_node_attrs ([num_z, num_i]) is the one hot atomic number representation.
-    // Probably it's here to "bridge" skip_tp_weight (W, which has 'z_i' index in the paper)
-    // and node_feats (h, which has 'i' index in the paper).
-
-    // The second term of the right hand side of Eq. (12) in the paper
+    // The second term of Eq. (12) in the paper
     let x = runtime.with_eager_session(engine, |session| {
         let weight = &layer.skip_tp_weight; // [num_k*num_z*num_k]
         let weight = &session.reshape(weight, [num_k, model.num_z, num_k])?; // [num_k, num_z, num_k]
         let weight = &session.scale_real(weight, 1.0 / ((model.num_z * num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
+        let weight = &session.gather(
+            weight,
+            to_z,
+            GatherConfig {
+                offset_dims: vec![0, 2],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![num_k, 1, num_k],
+            },
+        )?; // [num_k, num_i, num_k]
 
-        session.einsum(&[e_node_feats, e_node_attrs, weight], "ki,zi,Kzk->Ki")
+        session.einsum(&[e_node_feats, weight], "ki,Kik->Ki")
     })?; // [num_k, num_i]
     Ok(x)
 }
