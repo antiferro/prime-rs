@@ -65,6 +65,8 @@ struct Embedding {
     to_z: EagerTensor,
     edge_index_origin: EagerTensor,
     edge_index_target: EagerTensor,
+    edge_attrs: EagerTensor,
+    edge_feats: EagerTensor,
 
     num_i: usize,
     num_e: usize,
@@ -230,11 +232,242 @@ impl Embedding {
             )
         };
 
+        // What I've called "edge_index_origin" and "target" are called "sender" and "receiver" in mace-torch source code respectively.
+        let e_vectors = runtime.with_eager_session(engine, |s| {
+            // position_origin [num_e]
+            // edge_index_origin_ [num_e] -> i
+            // position [num_i]
+            //
+            // position_origin[e] = position[edge_index_origin_[e]]
+            // gather again
+            let e_position_origin = s.gather(
+                &positions,
+                &edge_index_origin,
+                GatherConfig {
+                    offset_dims: vec![0],
+                    collapsed_slice_dims: vec![1],
+                    start_index_map: vec![1],
+                    index_vector_dim: 1,
+                    slice_sizes: vec![3, 1],
+                },
+            )?;
+
+            let e_position_target = s.gather(
+                &positions,
+                &edge_index_target,
+                GatherConfig {
+                    offset_dims: vec![0],
+                    collapsed_slice_dims: vec![1],
+                    start_index_map: vec![1],
+                    index_vector_dim: 1,
+                    slice_sizes: vec![3, 1],
+                },
+            )?;
+
+            s.sub(&e_position_target, &e_position_origin)
+        })?; // Vector r_ij (not r_i) in the paper
+
+        let e_lengths = runtime.with_eager_session(engine, |s| {
+            let a = s.reduce_sum_squares(&e_vectors, Some(&[0]))?;
+            s.sqrt(&a)
+        })?; // [num_e] // Scalar r_ij (not r_i) in the paper
+
+        let edge_attrs = runtime.with_eager_session(engine, |s| {
+            let x = s.slice(
+                &e_vectors,
+                SliceConfig {
+                    starts: vec![0, 0],
+                    limits: vec![1, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let y = s.slice(
+                &e_vectors,
+                SliceConfig {
+                    starts: vec![1, 0],
+                    limits: vec![2, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let z = s.slice(
+                &e_vectors,
+                SliceConfig {
+                    starts: vec![2, 0],
+                    limits: vec![3, num_e],
+                    strides: vec![1, 1],
+                },
+            )?;
+
+            let ux = s.div(&x, &e_lengths)?;
+            let uy = s.div(&y, &e_lengths)?;
+            let uz = s.div(&z, &e_lengths)?;
+
+            // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
+            // for the formulae of Ylm.
+
+            // let y00 = 1.0f64;
+
+            let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
+            let e_y00 = s.constant_from(y00.duplicate()?)?;
+
+            // let y10 = (3.0f64).sqrt() * ex;
+            let y10 = s.scale_real(&ux, (3.0f64).sqrt())?;
+            // let y11 = (3.0f64).sqrt() * ey;
+            let y11 = s.scale_real(&uy, (3.0f64).sqrt())?;
+            // let y12 = (3.0f64).sqrt() * ez;
+            let y12 = s.scale_real(&uz, (3.0f64).sqrt())?;
+
+            // let y20 = (15.0f64).sqrt() * ez * ex;
+            let y20 = s.mul(&uz, &ux)?;
+            let y20 = s.scale_real(&y20, (15.0f64).sqrt())?;
+            // let y21 = (15.0f64).sqrt() * ex * ey;
+            let y21 = s.mul(&ux, &uy)?;
+            let y21 = s.scale_real(&y21, (15.0f64).sqrt())?;
+            // let y22 = (5.0f64).sqrt() * (ey * ey - ez * ez / 2.0 - ex * ex / 2.0);
+            // let y22 = uy
+            //     .mul(&uy, engine)?
+            //     .sub(
+            //         &uz.mul(&uz, engine)?.scale_real(0.5, engine)?,
+            //         engine,
+            //     )?
+            //     .sub(
+            //         &ux.mul(&ux, engine)?.scale_real(0.5, engine)?,
+            //         engine,
+            //     )?
+            //     .scale_real((5.0f64).sqrt(), engine)?;
+            let uxux = s.mul(&ux, &ux)?;
+            let uyuy = s.mul(&uy, &uy)?;
+            let uzuz = s.mul(&uz, &uz)?;
+            let y22 = {
+                let d = s.scale_real(&uzuz, 0.5)?;
+                let b = s.sub(&uyuy, &d)?;
+                let c = s.scale_real(&uxux, 0.5)?;
+                let a = s.sub(&b, &c)?;
+                s.scale_real(&a, (5.0f64).sqrt())?
+            };
+            // let y23 = (15.0f64).sqrt() * ey * ez;
+            let uyuz = s.mul(&uy, &uz)?;
+            let y23 = { s.scale_real(&uyuz, (15.0f64).sqrt())? };
+            // let y24 = (15.0f64).sqrt() * (ez * ez / 2.0 - ex * ex / 2.0);
+            let y24 = {
+                let b = s.scale_real(&uzuz, 0.5)?;
+                let c = s.scale_real(&uxux, 0.5)?;
+                let a = s.sub(&b, &c)?;
+                s.scale_real(&a, (15.0f64).sqrt())?
+            };
+
+            // let y30 = (42.0f64).sqrt() / 6.0 * (y20 * ez + y24 * ex);
+            let y30 = {
+                let b = s.mul(&y20, &uz)?;
+                let c = s.mul(&y24, &ux)?;
+                let a = s.add(&b, &c)?;
+                s.scale_real(&a, (42.0f64).sqrt() / 6.0)?
+            };
+            // let y31 = (7.0f64).sqrt() * y20 * ey;
+            let y31 = {
+                let a = s.mul(&y20, &uy)?;
+                s.scale_real(&a, (7.0f64).sqrt())?
+            };
+            // let y32 = (168.0f64).sqrt() / 8.0 * (4.0 * ey * ey - ex * ex - ez * ez) * ex;
+            let y32 = {
+                let b = s.scale_real(&uyuy, 4.0)?;
+                let c = s.sub(&b, &uxux)?;
+                let d = s.sub(&c, &uzuz)?;
+                let a = s.mul(&d, &ux)?;
+                s.scale_real(&a, (168.0f64).sqrt() / 8.0)?
+            };
+            // let y33 = (7.0f64).sqrt() / 2.0 * ey * (2.0 * ey * ey - 3.0 * ex * ex - 3.0 * ez * ez);
+            let y33 = {
+                let b = s.scale_real(&uyuy, 2.0)?;
+                let c = s.scale_real(&uxux, 3.0)?;
+                let d = s.scale_real(&uzuz, 3.0)?;
+                let e = s.sub(&b, &c)?;
+                let a = s.sub(&e, &d)?;
+                let f = s.mul(&a, &uy)?;
+                s.scale_real(&f, (7.0f64).sqrt() / 2.0)?
+            };
+            // let y34 = (168.0f64).sqrt() / 8.0 * ez * (4.0 * ey * ey - ex * ex - ez * ez);
+            let y34 = {
+                let b = s.scale_real(&uyuy, 4.0)?;
+                let c = s.sub(&b, &uxux)?;
+                let a = s.sub(&c, &uzuz)?;
+                let d = s.mul(&uz, &a)?;
+                s.scale_real(&d, (168.0f64).sqrt() / 8.0)?
+            };
+            // let y35 = (7.0f64).sqrt() * y24 * ey;
+            let y35 = {
+                let a = s.mul(&y24, &uy)?;
+                s.scale_real(&a, (7.0f64).sqrt())?
+            };
+            // let y36 = (42.0f64).sqrt() / 6.0 * (y24 * ez - y20 * ex);
+            let y36 = {
+                let b = s.mul(&y24, &uz)?;
+                let c = s.mul(&y20, &ux)?;
+                let a = s.sub(&b, &c)?;
+                s.scale_real(&a, (42.0f64).sqrt() / 6.0)?
+            };
+
+            s.concatenate(
+                &[
+                    &e_y00, &y10, &y11, &y12, &y20, &y21, &y22, &y23, &y24, &y30, &y31, &y32, &y33,
+                    &y34, &y35, &y36,
+                ],
+                0,
+            )
+        })?; // [16, num_e] // Y in the paper
+
+        // Probably ref. [29] in the paper; I haven't read it yet though.
+        let edge_feats = runtime.with_eager_session(engine, |s| {
+            let arange_y = Tensor::from_vec_col_major(
+                vec![model.num_n, 1],
+                (1..(model.num_n as i32 + 1)).map(f64::from).collect(),
+            )?;
+            let e_arange_y = s.constant_from(arange_y.duplicate()?)?;
+            let e_arange_y = s.scale_real(&e_arange_y, std::f64::consts::PI / model.r_max)?; // [num_n, 1]
+
+            let e_one = s.constant_from(Tensor::from_vec_col_major(vec![], vec![1.0])?)?; // []
+            let e_p0 = s.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p])?)?; // []
+            let e_p1 = s.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p + 1.0])?)?; // []
+            let e_p2 = s.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p + 2.0])?)?; // []
+
+            let radial = {
+                let a = s.mul(&e_arange_y, &e_lengths)?; // [num_n, num_e]
+
+                let a = s.sin(&a)?;
+                let a = s.div(&a, &e_lengths)?;
+
+                s.scale_real(&a, (2.0 / model.r_max).sqrt())?
+            }; // [num_n, num_e]
+
+            let fcut = {
+                // TODO: In mace-torch, there is `x < r_max`.
+
+                let a = s.scale_real(&e_lengths, 1.0 / model.r_max)?; // r / r_max
+
+                let b0 = s.pow(&a, &e_p0)?;
+                let b0 = s.scale_real(&b0, (model.p + 1.0) * (model.p + 2.0) / 2.0)?;
+
+                let b1 = s.pow(&a, &e_p1)?;
+                let b1 = s.scale_real(&b1, model.p * (model.p + 2.0))?;
+
+                let b2 = s.pow(&a, &e_p2)?;
+                let b2 = s.scale_real(&b2, model.p * (model.p + 1.0) / 2.0)?;
+
+                let c = s.sub(&e_one, &b0)?;
+                let c = s.add(&c, &b1)?;
+                s.sub(&c, &b2)?
+            }; // [1, num_e]
+
+            s.mul(&radial, &fcut)
+        })?; // [num_n, num_e] // j (not subscript j) in the notebook
+
         Ok(Self {
             positions,
             to_z,
             edge_index_origin,
             edge_index_target,
+            edge_attrs,
+            edge_feats,
 
             num_i,
             num_e,
@@ -248,245 +481,7 @@ fn evaluate(
     model: &Model,
     engine: &mut CpuEngine,
 ) -> Result<(), Box<dyn Error>> {
-    ////////////////////////////////////////////////////////////////////////////////////////////////
     let embedding = Embedding::new(molecule, runtime, model, engine)?;
-
-    // What I've called "edge_index_origin" and "target" are called "sender" and "receiver" in mace-torch source code respectively.
-    let e_vectors = runtime.with_eager_session(engine, |s| {
-        // position_origin [num_e]
-        // edge_index_origin_ [num_e] -> i
-        // position [num_i]
-        //
-        // position_origin[e] = position[edge_index_origin_[e]]
-        // gather again
-        let e_position_origin = s.gather(
-            &embedding.positions,
-            &embedding.edge_index_origin,
-            GatherConfig {
-                offset_dims: vec![0],
-                collapsed_slice_dims: vec![1],
-                start_index_map: vec![1],
-                index_vector_dim: 1,
-                slice_sizes: vec![3, 1],
-            },
-        )?;
-
-        let e_position_target = s.gather(
-            &embedding.positions,
-            &embedding.edge_index_target,
-            GatherConfig {
-                offset_dims: vec![0],
-                collapsed_slice_dims: vec![1],
-                start_index_map: vec![1],
-                index_vector_dim: 1,
-                slice_sizes: vec![3, 1],
-            },
-        )?;
-
-        s.sub(&e_position_target, &e_position_origin)
-    })?; // Vector r_ij (not r_i) in the paper
-
-    let e_lengths = runtime.with_eager_session(engine, |s| {
-        let a = s.reduce_sum_squares(&e_vectors, Some(&[0]))?;
-        s.sqrt(&a)
-    })?; // [num_e] // Scalar r_ij (not r_i) in the paper
-
-    let y00 = Tensor::ones(DType::F64, vec![1, embedding.num_e])?;
-    let e_y00 = runtime.constant_from(y00.duplicate()?)?;
-
-    let e_edge_attrs = runtime.with_eager_session(engine, |s| {
-        let x = s.slice(
-            &e_vectors,
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![1, embedding.num_e],
-                strides: vec![1, 1],
-            },
-        )?;
-        let y = s.slice(
-            &e_vectors,
-            SliceConfig {
-                starts: vec![1, 0],
-                limits: vec![2, embedding.num_e],
-                strides: vec![1, 1],
-            },
-        )?;
-        let z = s.slice(
-            &e_vectors,
-            SliceConfig {
-                starts: vec![2, 0],
-                limits: vec![3, embedding.num_e],
-                strides: vec![1, 1],
-            },
-        )?;
-
-        let ux = s.div(&x, &e_lengths)?;
-        let uy = s.div(&y, &e_lengths)?;
-        let uz = s.div(&z, &e_lengths)?;
-
-        // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
-        // for the formulae of Ylm.
-
-        // let y00 = 1.0f64;
-
-        // let y10 = (3.0f64).sqrt() * ex;
-        let y10 = s.scale_real(&ux, (3.0f64).sqrt())?;
-        // let y11 = (3.0f64).sqrt() * ey;
-        let y11 = s.scale_real(&uy, (3.0f64).sqrt())?;
-        // let y12 = (3.0f64).sqrt() * ez;
-        let y12 = s.scale_real(&uz, (3.0f64).sqrt())?;
-
-        // let y20 = (15.0f64).sqrt() * ez * ex;
-        let y20 = s.mul(&uz, &ux)?;
-        let y20 = s.scale_real(&y20, (15.0f64).sqrt())?;
-        // let y21 = (15.0f64).sqrt() * ex * ey;
-        let y21 = s.mul(&ux, &uy)?;
-        let y21 = s.scale_real(&y21, (15.0f64).sqrt())?;
-        // let y22 = (5.0f64).sqrt() * (ey * ey - ez * ez / 2.0 - ex * ex / 2.0);
-        // let y22 = uy
-        //     .mul(&uy, engine)?
-        //     .sub(
-        //         &uz.mul(&uz, engine)?.scale_real(0.5, engine)?,
-        //         engine,
-        //     )?
-        //     .sub(
-        //         &ux.mul(&ux, engine)?.scale_real(0.5, engine)?,
-        //         engine,
-        //     )?
-        //     .scale_real((5.0f64).sqrt(), engine)?;
-        let uxux = s.mul(&ux, &ux)?;
-        let uyuy = s.mul(&uy, &uy)?;
-        let uzuz = s.mul(&uz, &uz)?;
-        let y22 = {
-            let d = s.scale_real(&uzuz, 0.5)?;
-            let b = s.sub(&uyuy, &d)?;
-            let c = s.scale_real(&uxux, 0.5)?;
-            let a = s.sub(&b, &c)?;
-            s.scale_real(&a, (5.0f64).sqrt())?
-        };
-        // let y23 = (15.0f64).sqrt() * ey * ez;
-        let uyuz = s.mul(&uy, &uz)?;
-        let y23 = { s.scale_real(&uyuz, (15.0f64).sqrt())? };
-        // let y24 = (15.0f64).sqrt() * (ez * ez / 2.0 - ex * ex / 2.0);
-        let y24 = {
-            let b = s.scale_real(&uzuz, 0.5)?;
-            let c = s.scale_real(&uxux, 0.5)?;
-            let a = s.sub(&b, &c)?;
-            s.scale_real(&a, (15.0f64).sqrt())?
-        };
-
-        // let y30 = (42.0f64).sqrt() / 6.0 * (y20 * ez + y24 * ex);
-        let y30 = {
-            let b = s.mul(&y20, &uz)?;
-            let c = s.mul(&y24, &ux)?;
-            let a = s.add(&b, &c)?;
-            s.scale_real(&a, (42.0f64).sqrt() / 6.0)?
-        };
-        // let y31 = (7.0f64).sqrt() * y20 * ey;
-        let y31 = {
-            let a = s.mul(&y20, &uy)?;
-            s.scale_real(&a, (7.0f64).sqrt())?
-        };
-        // let y32 = (168.0f64).sqrt() / 8.0 * (4.0 * ey * ey - ex * ex - ez * ez) * ex;
-        let y32 = {
-            let b = s.scale_real(&uyuy, 4.0)?;
-            let c = s.sub(&b, &uxux)?;
-            let d = s.sub(&c, &uzuz)?;
-            let a = s.mul(&d, &ux)?;
-            s.scale_real(&a, (168.0f64).sqrt() / 8.0)?
-        };
-        // let y33 = (7.0f64).sqrt() / 2.0 * ey * (2.0 * ey * ey - 3.0 * ex * ex - 3.0 * ez * ez);
-        let y33 = {
-            let b = s.scale_real(&uyuy, 2.0)?;
-            let c = s.scale_real(&uxux, 3.0)?;
-            let d = s.scale_real(&uzuz, 3.0)?;
-            let e = s.sub(&b, &c)?;
-            let a = s.sub(&e, &d)?;
-            let f = s.mul(&a, &uy)?;
-            s.scale_real(&f, (7.0f64).sqrt() / 2.0)?
-        };
-        // let y34 = (168.0f64).sqrt() / 8.0 * ez * (4.0 * ey * ey - ex * ex - ez * ez);
-        let y34 = {
-            let b = s.scale_real(&uyuy, 4.0)?;
-            let c = s.sub(&b, &uxux)?;
-            let a = s.sub(&c, &uzuz)?;
-            let d = s.mul(&uz, &a)?;
-            s.scale_real(&d, (168.0f64).sqrt() / 8.0)?
-        };
-        // let y35 = (7.0f64).sqrt() * y24 * ey;
-        let y35 = {
-            let a = s.mul(&y24, &uy)?;
-            s.scale_real(&a, (7.0f64).sqrt())?
-        };
-        // let y36 = (42.0f64).sqrt() / 6.0 * (y24 * ez - y20 * ex);
-        let y36 = {
-            let b = s.mul(&y24, &uz)?;
-            let c = s.mul(&y20, &ux)?;
-            let a = s.sub(&b, &c)?;
-            s.scale_real(&a, (42.0f64).sqrt() / 6.0)?
-        };
-
-        s.concatenate(
-            &[
-                &e_y00, &y10, &y11, &y12, &y20, &y21, &y22, &y23, &y24, &y30, &y31, &y32, &y33,
-                &y34, &y35, &y36,
-            ],
-            0,
-        )
-    })?; // [16, num_e] // Y in the paper
-
-    // ---- port edge_feats ----
-    // Probably ref. [29] in the paper; I haven't read it yet though.
-
-    let num_n = 10; // N_basis in the paper
-
-    let arange_y = Tensor::from_vec_col_major(
-        vec![num_n, 1],
-        (1..(num_n as i32 + 1)).map(f64::from).collect(),
-    )?
-    .scale_real(std::f64::consts::PI / model.r_max, engine)?; // [num_n, 1]
-    let e_arange_y = runtime.constant_from(arange_y.duplicate()?)?;
-
-    let e_one = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![1.0])?)?; // []
-    let e_p0 = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p])?)?; // []
-    let e_p1 = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p + 1.0])?)?; // []
-    let e_p2 = runtime.constant_from(Tensor::from_vec_col_major(vec![], vec![model.p + 2.0])?)?; // []
-
-    let e_edge_feats = runtime.with_eager_session(engine, |s| {
-        let radial = {
-            let a = s.mul(&e_arange_y, &e_lengths)?; // [num_n, num_e]
-
-            let a = s.sin(&a)?;
-            let a = s.div(&a, &e_lengths)?;
-
-            s.scale_real(&a, (2.0 / model.r_max).sqrt())?
-        }; // [num_n, num_e]
-
-        let fcut = {
-            // TODO: In mace-torch, there is `x < r_max`.
-
-            let a = s.scale_real(&e_lengths, 1.0 / model.r_max)?; // r / r_max
-
-            let b0 = s.pow(&a, &e_p0)?;
-            let b0 = s.scale_real(&b0, (model.p + 1.0) * (model.p + 2.0) / 2.0)?;
-
-            let b1 = s.pow(&a, &e_p1)?;
-            let b1 = s.scale_real(&b1, model.p * (model.p + 2.0))?;
-
-            let b2 = s.pow(&a, &e_p2)?;
-            let b2 = s.scale_real(&b2, model.p * (model.p + 1.0) / 2.0)?;
-
-            let c = s.sub(&e_one, &b0)?;
-            let c = s.add(&c, &b1)?;
-            s.sub(&c, &b2)?
-        }; // [1, num_e]
-
-        s.mul(&radial, &fcut)
-    })?; // [num_n, num_e] // j (not subscript j) in the notebook
-
-    ////////////////////////////////////////////////////////////////////////////////////////////////
-
-    let num_k = model.num_k; // TODO: Do not hardcode
 
     // ---- Port `node_e0` ----
 
@@ -644,26 +639,10 @@ fn evaluate(
 
     for layer in model.layers.iter() {
         // The second term of the RHS of Eq. (12) in the paper
-        let e_sc = calculate_sc(
-            &e_node_feats,
-            layer,
-            model,
-            engine,
-            num_k,
-            runtime,
-            &embedding,
-        )?;
+        let e_sc = calculate_sc(&e_node_feats, layer, model, engine, runtime, &embedding)?;
 
-        let e_node_feats_ = calculate_interaction(
-            &e_node_feats,
-            engine,
-            &e_edge_feats,
-            &e_edge_attrs,
-            &embedding,
-            layer,
-            num_k,
-            runtime,
-        )?; // A in the paper
+        let e_node_feats_ =
+            calculate_interaction(&e_node_feats, engine, &embedding, layer, runtime, model)?; // A in the paper
 
         // node_feats.print()?; // [16, 128, num_i]
         // sc.print()?; // [128, num_i]
@@ -672,11 +651,11 @@ fn evaluate(
         e_node_feats = calculate_product(
             &e_node_feats_,
             engine,
-            num_k,
             &e_sc,
             layer,
             runtime,
             &embedding,
+            model,
         )?;
 
         // node_feats.print()?; // [128, num_i]
@@ -861,7 +840,7 @@ fn evaluate(
         // Read [*] below
         let tensordot = s.einsum(&[x, &model.readouts_0_linear_weight], "βα,β->α")?; // [num_i]
 
-        s.scale_real(&tensordot, 1.0 / (num_k as f64).sqrt()) // [num_i]; E^(1) in the paper
+        s.scale_real(&tensordot, 1.0 / (model.num_k as f64).sqrt()) // [num_i]; E^(1) in the paper
 
         /*
         // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
@@ -891,7 +870,7 @@ fn evaluate(
 
             let tensordot = s.einsum(&[x, &w], "βα,γβ->γα")?; // [16, num_i]
 
-            let result = s.scale_real(&tensordot, 1.0 / (num_k as f64).sqrt())?; // [16, num_i]
+            let result = s.scale_real(&tensordot, 1.0 / (model.num_k as f64).sqrt())?; // [16, num_i]
 
             // ok
 
@@ -1157,11 +1136,11 @@ fn evaluate(
 fn calculate_product(
     e_node_feats: &EagerTensor,
     engine: &mut CpuEngine,
-    num_k: usize,
     e_sc: &EagerTensor,
     layer: &Layer,
     runtime: &Arc<EagerRuntime>,
     embedding: &Embedding,
+    model: &Model,
 ) -> tenferro_ad::Result<EagerTensor> {
     runtime.with_eager_session(engine, |session| {
         // ---- port self.symmetric_contractions ----
@@ -1193,7 +1172,7 @@ fn calculate_product(
                 collapsed_slice_dims: vec![2],
                 start_index_map: vec![2],
                 index_vector_dim: 1,
-                slice_sizes: vec![num_k, 23, 1],
+                slice_sizes: vec![model.num_k, 23, 1],
             },
         )?; // [num_k, 23, num_i]
         let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_3; // [23, 16, 16, 16]
@@ -1210,7 +1189,7 @@ fn calculate_product(
                 collapsed_slice_dims: vec![2],
                 start_index_map: vec![2],
                 index_vector_dim: 1,
-                slice_sizes: vec![num_k, 4, 1],
+                slice_sizes: vec![model.num_k, 4, 1],
             },
         )?; // [num_k, 4, num_i]
         let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_2; // [4, 16, 16]
@@ -1228,7 +1207,7 @@ fn calculate_product(
                 collapsed_slice_dims: vec![2],
                 start_index_map: vec![2],
                 index_vector_dim: 1,
-                slice_sizes: vec![num_k, 1, 1],
+                slice_sizes: vec![model.num_k, 1, 1],
             },
         )?; // [num_k, 1, num_i]
         let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_1; // [1, 16]
@@ -1252,8 +1231,8 @@ fn calculate_product(
         // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
 
         let weight = &layer.product_linear_weight; // [num_k*num_k]
-        let weight = &session.reshape(weight, [num_k, num_k])?; // [num_k, num_k]
-        let weight = &session.scale_real(weight, 1.0 / (num_k as f64).sqrt())?; // [num_k, num_k]
+        let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
+        let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
 
         // The first term of the right hand side of Eq. (12) in the paper
         let result = session.einsum(&[weight, &e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
@@ -1263,13 +1242,11 @@ fn calculate_product(
     })
 }
 
-#[allow(clippy::too_many_arguments)] // TODO
 fn calculate_sc(
     e_node_feats: &EagerTensor,
     layer: &Layer,
     model: &Model,
     engine: &mut CpuEngine,
-    num_k: usize,
     runtime: &Arc<EagerRuntime>,
     embedding: &Embedding,
 ) -> tenferro_ad::Result<EagerTensor> {
@@ -1285,8 +1262,9 @@ fn calculate_sc(
 
         // The second term of Eq. (12) in the paper
         let weight = &layer.skip_tp_weight; // [num_k*num_z*num_k]
-        let weight = &session.reshape(weight, [num_k, model.num_z, num_k])?; // [num_k, num_z, num_k]
-        let weight = &session.scale_real(weight, 1.0 / ((model.num_z * num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
+        let weight = &session.reshape(weight, [model.num_k, model.num_z, model.num_k])?; // [num_k, num_z, num_k]
+        let weight =
+            &session.scale_real(weight, 1.0 / ((model.num_z * model.num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
         let weight = &session.gather(
             weight,
             &embedding.to_z,
@@ -1295,7 +1273,7 @@ fn calculate_sc(
                 collapsed_slice_dims: vec![1],
                 start_index_map: vec![1],
                 index_vector_dim: 1,
-                slice_sizes: vec![num_k, 1, num_k],
+                slice_sizes: vec![model.num_k, 1, model.num_k],
             },
         )?; // [num_k, num_i, num_k]
 
@@ -1303,16 +1281,13 @@ fn calculate_sc(
     })
 }
 
-#[allow(clippy::too_many_arguments)] // TODO
 fn calculate_interaction(
     e_node_feats: &EagerTensor,
     engine: &mut CpuEngine,
-    e_edge_feats: &EagerTensor,
-    e_edge_attrs: &EagerTensor,
     embedding: &Embedding,
     layer: &Layer,
-    num_k: usize,
     runtime: &Arc<EagerRuntime>,
+    model: &Model,
 ) -> tenferro_ad::Result<EagerTensor> {
     runtime.with_eager_session(engine, |session| {
         // In the reference implementation (pytorch mace),
@@ -1320,8 +1295,8 @@ fn calculate_interaction(
         // which is defined in mace/modules/blocks.py.
 
         let weight = &layer.linear_up_weight; // [num_k*num_k]
-        let weight = &session.reshape(weight, [num_k, num_k])?; // [num_k, num_k]
-        let weight = &session.scale_real(weight, 1.0 / (num_k as f64).sqrt())?; // [num_k, num_i]
+        let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
+        let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_i]
 
         // The sum over tilde-k in Eq. (8) in the paper, before the j gathering
         let e_node_feats = session.einsum(&[weight, e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
@@ -1348,63 +1323,38 @@ fn calculate_interaction(
         // 7. x = x @ w3
         // (no last activation because of the if conditions)
 
-        let num_0 = layer
-            .conv_tp_weights_layer0_weight
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .shape()[1]; // = num_n
-        let num_1 = layer
-            .conv_tp_weights_layer1_weight
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .shape()[1];
-        let num_2 = layer
-            .conv_tp_weights_layer2_weight
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .shape()[1];
-        let num_3 = layer
-            .conv_tp_weights_layer3_weight
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .shape()[1]; // = num_k * 4
-
         // Corresponds to the reference implementation'session (Python e3nn'session)
         // `/ (self.h_in * self.var_in)**0.5`
         let e_w0 = session.scale_real(
             &layer.conv_tp_weights_layer0_weight,
-            1.0f64 / (num_0 as f64).sqrt(),
+            1.0f64 / (model.num_n as f64).sqrt(),
         )?;
         let e_w1 = session.scale_real(
             &layer.conv_tp_weights_layer1_weight,
-            1.0f64 / (num_1 as f64).sqrt(),
+            1.0f64 / (model.num_w as f64).sqrt(),
         )?;
         let e_w2 = session.scale_real(
             &layer.conv_tp_weights_layer2_weight,
-            1.0f64 / (num_2 as f64).sqrt(),
+            1.0f64 / (model.num_w as f64).sqrt(),
         )?;
         let e_w3 = session.scale_real(
             &layer.conv_tp_weights_layer3_weight,
-            1.0f64 / (num_3 as f64).sqrt(),
+            1.0f64 / (model.num_w as f64).sqrt(),
         )?;
 
         // ==== 2026-12-04 ====
 
         // R in the paper
-        let x = session.einsum(&[&e_w0, e_edge_feats], "βn,ne->βe")?;
+        let x = session.einsum(&[&e_w0, &embedding.edge_feats], "wn,ne->we")?;
         let x = session.silu(&x)?;
         let x = session.scale_real(&x, MAGIC_1679)?;
-        let x = session.einsum(&[&e_w1, &x], "βα,αe->βe")?;
+        let x = session.einsum(&[&e_w1, &x], "Ww,we->We")?;
         let x = session.silu(&x)?;
         let x = session.scale_real(&x, MAGIC_1679)?;
-        let x = session.einsum(&[&e_w2, &x], "βα,αe->βe")?;
+        let x = session.einsum(&[&e_w2, &x], "Ww,we->We")?;
         let x = session.silu(&x)?;
         let x = session.scale_real(&x, MAGIC_1679)?;
-        let e_tp_weights = session.einsum(&[&e_w3, &x], "βα,αe->βe")?; // [num_k * 4, num_e]; R in the paper
+        let e_tp_weights = session.einsum(&[&e_w3, &x], "αw,we->αe")?; // [num_k * 4, num_e]; R in the paper
 
         // ---- Port `mji` ----
 
@@ -1433,7 +1383,7 @@ fn calculate_interaction(
                 collapsed_slice_dims: vec![1],
                 start_index_map: vec![1],
                 index_vector_dim: 1,
-                slice_sizes: vec![num_k, 1], // 'slice_sizes'
+                slice_sizes: vec![model.num_k, 1], // 'slice_sizes'
             },
         )?;
 
@@ -1452,7 +1402,7 @@ fn calculate_interaction(
         // The sum over j in Eq. (8) in the paper
         let e_mji = {
             let x1 = x;
-            let x2 = e_edge_attrs; // called "y" in Python e3nn source; Y in the paper
+            let x2 = &embedding.edge_attrs; // called "y" in Python e3nn source; Y in the paper
             let w = e_tp_weights; // called "real_weight" in Python e3nn source
 
             // ~~~~ slices of x2 ~~~~
@@ -1503,59 +1453,59 @@ fn calculate_interaction(
                 &w,
                 SliceConfig {
                     starts: vec![0, 0],
-                    limits: vec![num_k, embedding.num_e],
+                    limits: vec![model.num_k, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let b0_ = session.reshape(&b0, [num_k, embedding.num_e])?;
+            let b0_ = session.reshape(&b0, [model.num_k, embedding.num_e])?;
 
             let b1 = session.slice(
                 &w,
                 SliceConfig {
-                    starts: vec![num_k, 0],
-                    limits: vec![num_k * 2, embedding.num_e],
+                    starts: vec![model.num_k, 0],
+                    limits: vec![model.num_k * 2, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let b1_ = session.reshape(&b1, [num_k, embedding.num_e])?;
+            let b1_ = session.reshape(&b1, [model.num_k, embedding.num_e])?;
 
             let b2 = session.slice(
                 &w,
                 SliceConfig {
-                    starts: vec![num_k * 2, 0],
-                    limits: vec![num_k * 3, embedding.num_e],
+                    starts: vec![model.num_k * 2, 0],
+                    limits: vec![model.num_k * 3, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let b2_ = session.reshape(&b2, [num_k, embedding.num_e])?;
+            let b2_ = session.reshape(&b2, [model.num_k, embedding.num_e])?;
 
             let b3 = session.slice(
                 &w,
                 SliceConfig {
-                    starts: vec![num_k * 3, 0],
-                    limits: vec![num_k * 4, embedding.num_e],
+                    starts: vec![model.num_k * 3, 0],
+                    limits: vec![model.num_k * 4, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let b3_ = session.reshape(&b3, [num_k, embedding.num_e])?;
+            let b3_ = session.reshape(&b3, [model.num_k, embedding.num_e])?;
 
             // ~~~~ einsums ~~~~
 
             let c0 = session.einsum(&[&x1, &b0_], "ke,ke->ke")?;
             let c0 = session.einsum(&[&c0, &a0_], "ke,me->mke")?;
-            let c0 = session.reshape(&c0, [num_k, embedding.num_e])?;
+            let c0 = session.reshape(&c0, [model.num_k, embedding.num_e])?;
 
             let c1 = session.einsum(&[&x1, &b1_], "ke,ke->ke")?;
             let c1 = session.einsum(&[&c1, &a1_], "ke,me->mke")?;
-            let c1 = session.reshape(&c1, [num_k * 3, embedding.num_e])?;
+            let c1 = session.reshape(&c1, [model.num_k * 3, embedding.num_e])?;
 
             let c2 = session.einsum(&[&x1, &b2_], "ke,ke->ke")?;
             let c2 = session.einsum(&[&c2, &a2_], "ke,me->mke")?;
-            let c2 = session.reshape(&c2, [num_k * 5, embedding.num_e])?;
+            let c2 = session.reshape(&c2, [model.num_k * 5, embedding.num_e])?;
 
             let c3 = session.einsum(&[&x1, &b3_], "ke,ke->ke")?;
             let c3 = session.einsum(&[&c3, &a3_], "ke,me->mke")?;
-            let c3 = session.reshape(&c3, [num_k * 7, embedding.num_e])?;
+            let c3 = session.reshape(&c3, [model.num_k * 7, embedding.num_e])?;
 
             session.concatenate(&[&c0, &c1, &c2, &c3], 0)? // [num_k * 16, num_e]
         };
@@ -1583,7 +1533,7 @@ fn calculate_interaction(
 
         let z = session.constant_from(Tensor::zeros(
             DType::F64,
-            vec![num_k * 16, embedding.num_i],
+            vec![model.num_k * 16, embedding.num_i],
         )?)?;
 
         let message = session.scatter(
@@ -1615,41 +1565,41 @@ fn calculate_interaction(
             &message,
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![num_k, embedding.num_i],
+                limits: vec![model.num_k, embedding.num_i],
                 strides: vec![1, 1],
             },
         )?;
-        let a0 = session.reshape(&a0, [1, num_k, embedding.num_i])?;
+        let a0 = session.reshape(&a0, [1, model.num_k, embedding.num_i])?;
 
         let a1 = session.slice(
             &message,
             SliceConfig {
-                starts: vec![num_k, 0],
-                limits: vec![num_k * 4, embedding.num_i],
+                starts: vec![model.num_k, 0],
+                limits: vec![model.num_k * 4, embedding.num_i],
                 strides: vec![1, 1],
             },
         )?;
-        let a1 = session.reshape(&a1, [3, num_k, embedding.num_i])?;
+        let a1 = session.reshape(&a1, [3, model.num_k, embedding.num_i])?;
 
         let a2 = session.slice(
             &message,
             SliceConfig {
-                starts: vec![num_k * 4, 0],
-                limits: vec![num_k * 9, embedding.num_i],
+                starts: vec![model.num_k * 4, 0],
+                limits: vec![model.num_k * 9, embedding.num_i],
                 strides: vec![1, 1],
             },
         )?;
-        let a2 = session.reshape(&a2, [5, num_k, embedding.num_i])?;
+        let a2 = session.reshape(&a2, [5, model.num_k, embedding.num_i])?;
 
         let a3 = session.slice(
             &message,
             SliceConfig {
-                starts: vec![num_k * 9, 0],
-                limits: vec![num_k * 16, embedding.num_i],
+                starts: vec![model.num_k * 9, 0],
+                limits: vec![model.num_k * 16, embedding.num_i],
                 strides: vec![1, 1],
             },
         )?;
-        let a3 = session.reshape(&a3, [7, num_k, embedding.num_i])?;
+        let a3 = session.reshape(&a3, [7, model.num_k, embedding.num_i])?;
 
         // ~+~+~+~
 
@@ -1659,48 +1609,48 @@ fn calculate_interaction(
             &layer.interaction_linear_weight,
             SliceConfig {
                 starts: vec![0],
-                limits: vec![num_k * num_k],
+                limits: vec![model.num_k * model.num_k],
                 strides: vec![1],
             },
         )?;
-        let b0 = session.reshape(&b0, [num_k, num_k])?;
+        let b0 = session.reshape(&b0, [model.num_k, model.num_k])?;
 
         let b1 = session.slice(
             &layer.interaction_linear_weight,
             SliceConfig {
-                starts: vec![num_k * num_k],
-                limits: vec![num_k * num_k * 2],
+                starts: vec![model.num_k * model.num_k],
+                limits: vec![model.num_k * model.num_k * 2],
                 strides: vec![1],
             },
         )?;
-        let b1 = session.reshape(&b1, [num_k, num_k])?;
+        let b1 = session.reshape(&b1, [model.num_k, model.num_k])?;
 
         let b2 = session.slice(
             &layer.interaction_linear_weight,
             SliceConfig {
-                starts: vec![num_k * num_k * 2],
-                limits: vec![num_k * num_k * 3],
+                starts: vec![model.num_k * model.num_k * 2],
+                limits: vec![model.num_k * model.num_k * 3],
                 strides: vec![1],
             },
         )?;
-        let b2 = session.reshape(&b2, [num_k, num_k])?;
+        let b2 = session.reshape(&b2, [model.num_k, model.num_k])?;
 
         let b3 = session.slice(
             &layer.interaction_linear_weight,
             SliceConfig {
-                starts: vec![num_k * num_k * 3],
-                limits: vec![num_k * num_k * 4],
+                starts: vec![model.num_k * model.num_k * 3],
+                limits: vec![model.num_k * model.num_k * 4],
                 strides: vec![1],
             },
         )?;
-        let b3 = session.reshape(&b3, [num_k, num_k])?;
+        let b3 = session.reshape(&b3, [model.num_k, model.num_k])?;
 
         // =-=-=-=-=-=-=
 
-        let a0 = session.scale_real(&a0, 1.0 / (num_k as f64).sqrt())?; // [1, num_k, num_i]
-        let a1 = session.scale_real(&a1, 1.0 / (num_k as f64).sqrt())?; // [3, num_k, num_i]
-        let a2 = session.scale_real(&a2, 1.0 / (num_k as f64).sqrt())?; // [5, num_k, num_i]
-        let a3 = session.scale_real(&a3, 1.0 / (num_k as f64).sqrt())?; // [7, num_k, num_i]
+        let a0 = session.scale_real(&a0, 1.0 / (model.num_k as f64).sqrt())?; // [1, num_k, num_i]
+        let a1 = session.scale_real(&a1, 1.0 / (model.num_k as f64).sqrt())?; // [3, num_k, num_i]
+        let a2 = session.scale_real(&a2, 1.0 / (model.num_k as f64).sqrt())?; // [5, num_k, num_i]
+        let a3 = session.scale_real(&a3, 1.0 / (model.num_k as f64).sqrt())?; // [7, num_k, num_i]
 
         // =-=-=-=-=-=-=
 

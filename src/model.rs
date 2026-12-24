@@ -156,6 +156,8 @@ pub struct Model {
 
     pub num_z: usize, // N_elements in the paper
     pub num_k: usize, // N_channels in the paper
+    pub num_n: usize, // N_basis in the paper
+    pub num_w: usize, // MLP width
 }
 impl Model {
     pub fn new(
@@ -225,6 +227,20 @@ impl Model {
             .first()
             .ok_or("failed to obtain num_k")?;
 
+        let conv_tp_weights_layer0_weight = layers[0]
+            .conv_tp_weights_layer0_weight
+            .tensor_read()
+            .as_tensor()
+            .unwrap();
+        let num_n = *conv_tp_weights_layer0_weight
+            .shape()
+            .last()
+            .ok_or("failed to obtain num_n")?;
+        let num_w = *conv_tp_weights_layer0_weight
+            .shape()
+            .first()
+            .ok_or("failed to obtain num_w")?;
+
         Ok(Self {
             r_max: *get_tensor(tensors, "r_max")?.get(&[])?,
             p: *get_tensor(tensors, "radial_embedding.cutoff_fn.p")?.get(&[])?,
@@ -245,6 +261,8 @@ impl Model {
 
             num_z,
             num_k,
+            num_n,
+            num_w,
         })
     }
 }
