@@ -63,14 +63,18 @@ pub fn run(
 struct Embedding {
     positions: EagerTensor,
     to_z: EagerTensor,
+    edge_index_origin: EagerTensor,
+    edge_index_target: EagerTensor,
 
     num_i: usize,
+    num_e: usize,
 }
 impl Embedding {
     fn new(
         molecule: &Molecule,
         runtime: &Arc<EagerRuntime>,
         model: &Model,
+        engine: &mut CpuEngine,
     ) -> Result<Self, Box<dyn Error>> {
         let num_i = molecule.num_atoms; // N_atoms in the paper
 
@@ -84,8 +88,8 @@ impl Embedding {
                 _ => return Err("property `pos` isn’t `Property::Real`".into()),
             };
 
-            let tensor = Tensor::from_vec_col_major(vec![3, num_i], pos.clone())?;
-            runtime.variable_from(tensor)? // [3, num_i] // r_i (not r_ij) in the paper
+            let positions = Tensor::from_vec_col_major(vec![3, num_i], pos.clone())?;
+            runtime.variable_from(positions)? // [3, num_i] // r_i (not r_ij) in the paper
         };
 
         // Note the number z is not exactly the usual atomic number Z.
@@ -138,80 +142,104 @@ impl Embedding {
                 ))?;
                 colmaj.push(*z);
             }
-            let tensor = Tensor::from_vec_col_major(vec![molecule.num_atoms], colmaj)?;
-            runtime.constant_from(tensor)? // [num_i] // Each element points to index z.
+            let to_z = Tensor::from_vec_col_major(vec![molecule.num_atoms], colmaj)?;
+            runtime.constant_from(to_z)? // [num_i] // Each element points to index z.
+        };
+
+        // In the reference implementation (PyTorch Mace)
+        // the first item of the edge index is sorted
+        // but the second isn't.
+        // Read mace/data/neighborhood.py.
+        // MACE uses matscipy.neighbours.neighbour_list (UK spelling) to
+        // obtain the neighbouring atoms within the cutoff (r_max).
+        // According to the matscipy doc (http://libatoms.github.io/matscipy/generated/matscipy.neighbours.html#matscipy.neighbours.neighbour_list):
+        // > Indices in i are returned in ascending order 0..len(a), but the order of (i,j) pairs is not guaranteed.
+        // Which is fine since the atom potential is not dependent to the order
+        // how we sort the atoms.
+        // But it's not fine because I'm writing my mace inference engine
+        // in Rust by comparing the intermediate tensors with the
+        // official implementation...
+        // Hopefully the order of j is stable across runs and also stable across each i.
+        //
+        // Solution... Manually sort the atoms in the .xyz file I'm testing (ch3ocooch3)
+        // so that the order of j is ascending.
+        // The result forces and energy should not change.
+        //
+        // TODO: xyz files have pbc (periodic boundary condition)
+        //
+        // In reference implementation (mace-torch),
+        // `edge_index` doesn't carry `position`'s grad graph,
+        // while `lengths` and `vectors` do.
+        let (edge_index_origin, edge_index_target, num_e) = {
+            let mut edge_index_origin_colmaj = Vec::new();
+            let mut edge_index_target_colmaj = Vec::new();
+            let mut num_e = 0;
+
+            let positions = positions.tensor_read().as_tensor().unwrap();
+
+            for index1 in 0..num_i {
+                for index2 in 0..num_i {
+                    if index1 == index2 {
+                        continue;
+                    };
+
+                    let position1 = positions.slice(
+                        SliceConfig {
+                            starts: vec![0, index1],
+                            limits: vec![3, index1 + 1],
+                            strides: vec![1, 1],
+                        },
+                        engine,
+                    )?;
+                    let position2 = positions.slice(
+                        SliceConfig {
+                            starts: vec![0, index2],
+                            limits: vec![3, index2 + 1],
+                            strides: vec![1, 1],
+                        },
+                        engine,
+                    )?;
+
+                    let r_vec = position2.sub(&position1, engine)?;
+                    let r = r_vec.reduce_sum_squares(None, engine)?;
+                    let r = r.sqrt(engine)?;
+                    let r: f64 = *r.get(&[])?;
+
+                    if r > model.r_max {
+                        continue;
+                    }
+
+                    edge_index_origin_colmaj.push(index1 as i32);
+                    edge_index_target_colmaj.push(index2 as i32);
+                    num_e += 1;
+                }
+            }
+
+            let edge_index_origin =
+                Tensor::from_vec_col_major(vec![num_e], edge_index_origin_colmaj)?;
+            let edge_index_origin = runtime.constant_from(edge_index_origin)?;
+
+            let edge_index_target =
+                Tensor::from_vec_col_major(vec![num_e], edge_index_target_colmaj)?;
+            let edge_index_target = runtime.constant_from(edge_index_target)?;
+
+            (
+                edge_index_origin, // [num_e] // Each element points to index i.
+                edge_index_target, // [num_e] // Each element points to index i.
+                num_e,             // N_edges in the paper
+            )
         };
 
         Ok(Self {
             positions,
             to_z,
+            edge_index_origin,
+            edge_index_target,
+
             num_i,
+            num_e,
         })
     }
-}
-
-fn get_edge_index(
-    embedding: &Embedding,
-    runtime: &Arc<EagerRuntime>,
-    model: &Model,
-    engine: &mut CpuEngine,
-) -> Result<(EagerTensor, EagerTensor, usize), Box<dyn Error>> {
-    let (num_e, edge_index_origin, edge_index_target) = {
-        let mut edge_index_origin_colmaj = Vec::new();
-        let mut edge_index_target_colmaj = Vec::new();
-        let mut num_e = 0;
-
-        let positions = embedding.positions.tensor_read().as_tensor().unwrap();
-
-        for index1 in 0..embedding.num_i {
-            for index2 in 0..embedding.num_i {
-                if index1 == index2 {
-                    continue;
-                };
-
-                let position1 = positions.slice(
-                    SliceConfig {
-                        starts: vec![0, index1],
-                        limits: vec![3, index1 + 1],
-                        strides: vec![1, 1],
-                    },
-                    engine,
-                )?;
-                let position2 = positions.slice(
-                    SliceConfig {
-                        starts: vec![0, index2],
-                        limits: vec![3, index2 + 1],
-                        strides: vec![1, 1],
-                    },
-                    engine,
-                )?;
-
-                let r_vec = position2.sub(&position1, engine)?;
-                let r = r_vec.reduce_sum_squares(None, engine)?;
-                let r = r.sqrt(engine)?;
-                let r: f64 = *r.get(&[])?;
-
-                if r > model.r_max {
-                    continue;
-                }
-
-                edge_index_origin_colmaj.push(index1 as i32);
-                edge_index_target_colmaj.push(index2 as i32);
-                num_e += 1;
-            }
-        }
-
-        (
-            num_e,
-            Tensor::from_vec_col_major(vec![num_e], edge_index_origin_colmaj)?,
-            Tensor::from_vec_col_major(vec![num_e], edge_index_target_colmaj)?,
-        )
-    };
-    // num_e: N_edges in the paper
-    let edge_index_origin = runtime.constant_from(edge_index_origin.duplicate()?)?;
-    let edge_index_target = runtime.constant_from(edge_index_target.duplicate()?)?;
-
-    Ok((edge_index_origin, edge_index_target, num_e))
 }
 
 fn evaluate(
@@ -221,41 +249,7 @@ fn evaluate(
     engine: &mut CpuEngine,
 ) -> Result<(), Box<dyn Error>> {
     ////////////////////////////////////////////////////////////////////////////////////////////////
-    let embedding = Embedding::new(molecule, runtime, model)?;
-
-    // ---- Port edge_attrs ----
-
-    // In the reference implementation (PyTorch Mace)
-    // the first item of the edge index is sorted
-    // but the second isn't.
-    // Read mace/data/neighborhood.py.
-    // MACE uses matscipy.neighbours.neighbour_list (UK spelling) to
-    // obtain the neighbouring atoms within the cutoff (r_max).
-    // According to the matscipy doc (http://libatoms.github.io/matscipy/generated/matscipy.neighbours.html#matscipy.neighbours.neighbour_list):
-    // > Indices in i are returned in ascending order 0..len(a), but the order of (i,j) pairs is not guaranteed.
-    // Which is fine since the atom potential is not dependent to the order
-    // how we sort the atoms.
-    // But it's not fine because I'm writing my mace inference engine
-    // in Rust by comparing the intermediate tensors with the
-    // official implementation...
-    // Hopefully the order of j is stable across runs and also stable across each i.
-    //
-    // Solution... Manually sort the atoms in the .xyz file I'm testing (ch3ocooch3)
-    // so that the order of j is ascending.
-    // The result forces and energy should not change.
-    //
-    // TODO: xyz files have pbc (periodic boundary condition)
-    //
-    // In reference implementation (mace-torch),
-    // `edge_index` doesn't carry `position`'s grad graph,
-    // while `lengths` and `vectors` do.
-    //
-    // TODO: The code below that obtain `e_vectors` and `lengths`
-    // could be folded inside `get_edge_index`.
-    let (edge_index_origin, edge_index_target, num_e) =
-        get_edge_index(&embedding, runtime, model, engine)?;
-
-    let num_k = model.num_k; // TODO: Do not hardcode
+    let embedding = Embedding::new(molecule, runtime, model, engine)?;
 
     // What I've called "edge_index_origin" and "target" are called "sender" and "receiver" in mace-torch source code respectively.
     let e_vectors = runtime.with_eager_session(engine, |s| {
@@ -267,7 +261,7 @@ fn evaluate(
         // gather again
         let e_position_origin = s.gather(
             &embedding.positions,
-            &edge_index_origin,
+            &embedding.edge_index_origin,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -279,7 +273,7 @@ fn evaluate(
 
         let e_position_target = s.gather(
             &embedding.positions,
-            &edge_index_target,
+            &embedding.edge_index_target,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -290,41 +284,14 @@ fn evaluate(
         )?;
 
         s.sub(&e_position_target, &e_position_origin)
-    })?;
+    })?; // Vector r_ij (not r_i) in the paper
 
     let e_lengths = runtime.with_eager_session(engine, |s| {
         let a = s.reduce_sum_squares(&e_vectors, Some(&[0]))?;
         s.sqrt(&a)
-    })?; // [num_e]
+    })?; // [num_e] // Scalar r_ij (not r_i) in the paper
 
-    // The reference implemantation (pytorch mace) with mace-mp-0a-small.model
-    // returns edge_attrs (Ylm) up to Y3m (16 values; num_y := 16)
-    // however I don't know where the "3" is specified
-    // and I couldn't find any scalar tensor with value "3"
-    // inside the converted .safetensors file. TODO
-
-    // In reference implementation (mace-torch),
-    // edge_attrs carries grad graph.
-    // That means I can't use tsci
-    // because the shperical harmonics function receives not tenferro (eager) tensors but f64 and returns f64
-    // tenferro-specials is planned (https://github.com/tensor4all/tenferro-sci-rs#planned-crates)
-    // but the crate has not been  published yet.
-    // I'm really looking forward when tenferro-specials is published !
-    // it'd be amazing
-    //
-    // Some new functions added since I've checked the cargo doc of tsci-specials last time
-    // sph_legendre_p_all sph_harm_y sph_harm_y_all etc
-    // they may be useful for this engine if tenferro-specials is released
-    //
-    // I have to write spherical harmonics formula in Rust
-    // with retaining the grad graph.
-    //
-    // Update 2026-12-21:
-    // tenferro-special (Not plural!) starts to appear on the tenferro-sci-rs repo!
-    // There are gamma function family and exponentials. Spherical harmonics not defined yet.
-    // I'm really looking forward to it!
-
-    let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
+    let y00 = Tensor::ones(DType::F64, vec![1, embedding.num_e])?;
     let e_y00 = runtime.constant_from(y00.duplicate()?)?;
 
     let e_edge_attrs = runtime.with_eager_session(engine, |s| {
@@ -332,7 +299,7 @@ fn evaluate(
             &e_vectors,
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![1, num_e],
+                limits: vec![1, embedding.num_e],
                 strides: vec![1, 1],
             },
         )?;
@@ -340,7 +307,7 @@ fn evaluate(
             &e_vectors,
             SliceConfig {
                 starts: vec![1, 0],
-                limits: vec![2, num_e],
+                limits: vec![2, embedding.num_e],
                 strides: vec![1, 1],
             },
         )?;
@@ -348,7 +315,7 @@ fn evaluate(
             &e_vectors,
             SliceConfig {
                 starts: vec![2, 0],
-                limits: vec![3, num_e],
+                limits: vec![3, embedding.num_e],
                 strides: vec![1, 1],
             },
         )?;
@@ -458,7 +425,6 @@ fn evaluate(
             let a = s.sub(&b, &c)?;
             s.scale_real(&a, (42.0f64).sqrt() / 6.0)?
         };
-        // cannot borrow s as mutable more than once...
 
         s.concatenate(
             &[
@@ -467,7 +433,7 @@ fn evaluate(
             ],
             0,
         )
-    })?; // [16, num_e]
+    })?; // [16, num_e] // Y in the paper
 
     // ---- port edge_feats ----
     // Probably ref. [29] in the paper; I haven't read it yet though.
@@ -516,9 +482,11 @@ fn evaluate(
         }; // [1, num_e]
 
         s.mul(&radial, &fcut)
-    })?; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
+    })?; // [num_n, num_e] // j (not subscript j) in the notebook
 
     ////////////////////////////////////////////////////////////////////////////////////////////////
+
+    let num_k = model.num_k; // TODO: Do not hardcode
 
     // ---- Port `node_e0` ----
 
@@ -690,13 +658,10 @@ fn evaluate(
             &e_node_feats,
             engine,
             &e_edge_feats,
-            num_e,
             &e_edge_attrs,
             &embedding,
             layer,
             num_k,
-            &edge_index_origin,
-            &edge_index_target,
             runtime,
         )?; // A in the paper
 
@@ -1343,13 +1308,10 @@ fn calculate_interaction(
     e_node_feats: &EagerTensor,
     engine: &mut CpuEngine,
     e_edge_feats: &EagerTensor,
-    num_e: usize,
     e_edge_attrs: &EagerTensor,
     embedding: &Embedding,
     layer: &Layer,
     num_k: usize,
-    edge_index_origin: &EagerTensor,
-    edge_index_target: &EagerTensor,
     runtime: &Arc<EagerRuntime>,
 ) -> tenferro_ad::Result<EagerTensor> {
     runtime.with_eager_session(engine, |session| {
@@ -1465,7 +1427,7 @@ fn calculate_interaction(
         let x = session.gather(
             // node_feats: 'operand' in the XLA documentation
             &e_node_feats,
-            edge_index_origin, // 'start_indices'
+            &embedding.edge_index_origin, // 'start_indices'
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -1499,41 +1461,41 @@ fn calculate_interaction(
                 x2,
                 SliceConfig {
                     starts: vec![0, 0],
-                    limits: vec![1, num_e],
+                    limits: vec![1, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let a0_ = session.reshape(&a0, [1, num_e])?;
+            let a0_ = session.reshape(&a0, [1, embedding.num_e])?;
 
             let a1 = session.slice(
                 x2,
                 SliceConfig {
                     starts: vec![1, 0],
-                    limits: vec![4, num_e],
+                    limits: vec![4, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let a1_ = session.reshape(&a1, [3, num_e])?;
+            let a1_ = session.reshape(&a1, [3, embedding.num_e])?;
 
             let a2 = session.slice(
                 x2,
                 SliceConfig {
                     starts: vec![4, 0],
-                    limits: vec![9, num_e],
+                    limits: vec![9, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let a2_ = session.reshape(&a2, [5, num_e])?;
+            let a2_ = session.reshape(&a2, [5, embedding.num_e])?;
 
             let a3 = session.slice(
                 x2,
                 SliceConfig {
                     starts: vec![9, 0],
-                    limits: vec![16, num_e],
+                    limits: vec![16, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let a3_ = session.reshape(&a3, [7, num_e])?;
+            let a3_ = session.reshape(&a3, [7, embedding.num_e])?;
 
             // ~~~~ slices of w ~~~~
 
@@ -1541,59 +1503,59 @@ fn calculate_interaction(
                 &w,
                 SliceConfig {
                     starts: vec![0, 0],
-                    limits: vec![num_k, num_e],
+                    limits: vec![num_k, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let b0_ = session.reshape(&b0, [num_k, num_e])?;
+            let b0_ = session.reshape(&b0, [num_k, embedding.num_e])?;
 
             let b1 = session.slice(
                 &w,
                 SliceConfig {
                     starts: vec![num_k, 0],
-                    limits: vec![num_k * 2, num_e],
+                    limits: vec![num_k * 2, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let b1_ = session.reshape(&b1, [num_k, num_e])?;
+            let b1_ = session.reshape(&b1, [num_k, embedding.num_e])?;
 
             let b2 = session.slice(
                 &w,
                 SliceConfig {
                     starts: vec![num_k * 2, 0],
-                    limits: vec![num_k * 3, num_e],
+                    limits: vec![num_k * 3, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let b2_ = session.reshape(&b2, [num_k, num_e])?;
+            let b2_ = session.reshape(&b2, [num_k, embedding.num_e])?;
 
             let b3 = session.slice(
                 &w,
                 SliceConfig {
                     starts: vec![num_k * 3, 0],
-                    limits: vec![num_k * 4, num_e],
+                    limits: vec![num_k * 4, embedding.num_e],
                     strides: vec![1, 1],
                 },
             )?;
-            let b3_ = session.reshape(&b3, [num_k, num_e])?;
+            let b3_ = session.reshape(&b3, [num_k, embedding.num_e])?;
 
             // ~~~~ einsums ~~~~
 
             let c0 = session.einsum(&[&x1, &b0_], "ke,ke->ke")?;
             let c0 = session.einsum(&[&c0, &a0_], "ke,me->mke")?;
-            let c0 = session.reshape(&c0, [num_k, num_e])?;
+            let c0 = session.reshape(&c0, [num_k, embedding.num_e])?;
 
             let c1 = session.einsum(&[&x1, &b1_], "ke,ke->ke")?;
             let c1 = session.einsum(&[&c1, &a1_], "ke,me->mke")?;
-            let c1 = session.reshape(&c1, [num_k * 3, num_e])?;
+            let c1 = session.reshape(&c1, [num_k * 3, embedding.num_e])?;
 
             let c2 = session.einsum(&[&x1, &b2_], "ke,ke->ke")?;
             let c2 = session.einsum(&[&c2, &a2_], "ke,me->mke")?;
-            let c2 = session.reshape(&c2, [num_k * 5, num_e])?;
+            let c2 = session.reshape(&c2, [num_k * 5, embedding.num_e])?;
 
             let c3 = session.einsum(&[&x1, &b3_], "ke,ke->ke")?;
             let c3 = session.einsum(&[&c3, &a3_], "ke,me->mke")?;
-            let c3 = session.reshape(&c3, [num_k * 7, num_e])?;
+            let c3 = session.reshape(&c3, [num_k * 7, embedding.num_e])?;
 
             session.concatenate(&[&c0, &c1, &c2, &c3], 0)? // [num_k * 16, num_e]
         };
@@ -1626,7 +1588,7 @@ fn calculate_interaction(
 
         let message = session.scatter(
             &z,
-            edge_index_target,
+            &embedding.edge_index_target,
             &e_mji,
             ScatterConfig {
                 update_window_dims: vec![0],
