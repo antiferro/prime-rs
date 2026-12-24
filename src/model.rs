@@ -126,7 +126,7 @@ pub struct Model {
     // The atomic numbers the model supports.
     // If it only supports H, C, N, and O, then it'd be: [1, 6, 7, 8].
     // ~ z_table // [num_model_atoms]
-    pub atomic_numbers: EagerTensor,
+    pub atomic_numbers: Tensor,
 
     pub atomic_energies: EagerTensor, // [num_k]; W_readout^(0) in the paper
 
@@ -222,7 +222,7 @@ impl Model {
             r_max: *get_tensor(tensors, "r_max")?.get(&[])?,
             p: *get_tensor(tensors, "radial_embedding.cutoff_fn.p")?.get(&[])?,
 
-            atomic_numbers: runtime.constant_from(atomic_numbers)?,
+            atomic_numbers,
             atomic_energies: runtime
                 .constant_from(get_tensor(tensors, "atomic_energies_fn.atomic_energies")?)?,
             node_embedding_linear_weight: runtime

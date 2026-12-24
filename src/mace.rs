@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::error::Error;
+use std::iter::zip;
 use std::sync::Arc;
 
 use tenferro_ad::{self, EagerRuntime, EagerTensor};
@@ -18,12 +19,10 @@ use crate::xyz::{Molecule, Property};
 //
 // Update 2026-12-23: See e3nn/e3nn/o3/_tensor_product/_codegen.py.
 // I see `torch.einsum(...) / sqrt(mul_ir_out.ir.dim)` etc.
-// const MAGIC_9369: f64 = 1.0 / (128.0f64 * 89.0).sqrt(); // 9.369_146_112_448_268e-3; // 1/(9.369...)^2 = 11392 = 128 * 89
-// const MAGIC_8838: f64 = 1.0 / 128.0f64.sqrt(); // 8.838_834_764_831_845e-2; // It's 1/sqrt(128) !
-// const MAGIC_1059: f64 = 1.0 / 89.0f64.sqrt(); // 1.059_997_880_006_36e-1; // It's 1/sqrt(89) !
-// const MAGIC_2500: f64 = 1.0 / 16.0f64.sqrt(); // 2.5e-1; // So It's probably meant to 1/sqrt(16)
-// error cannot call non-const method in constants
-// Probably MAGIC_1679 is a different sort of magic number.
+// const MAGIC_9369: 9.369_146_112_448_268e-3; // 1/(9.369...)^2 = 11392 = 128 * 89
+// const MAGIC_8838: 8.838_834_764_831_845e-2; // It's 1/sqrt(128) !
+// const MAGIC_1059: 1.059_997_880_006_36e-1; // It's 1/sqrt(89) !
+// const MAGIC_2500: 2.5e-1; // So It's probably meant to 1/sqrt(16)
 
 // I obtained it by modifying the Python o3nn code
 // 1. Go to e3nn/e3nn/math/_normalize_activation.py
@@ -33,7 +32,6 @@ use crate::xyz::{Molecule, Property};
 // 4. run mace_eval_configs
 // 5. Now I obtain the number.
 // Again I couldn't find the number in the converted .model file (.safetensors file)
-// and I'm not sure what's perticularly special with this number... [TODO]
 //
 // 2026-12-23
 // < e3nn/e3nn/math/_normalize_activation.py >
@@ -62,6 +60,74 @@ pub fn run(
 // “The paper” refers to: https://arxiv.org/abs/2206.07697
 // “The notebook” refers to: https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU
 
+fn get_positions(
+    molecule: &Molecule,
+    runtime: &Arc<EagerRuntime>,
+) -> Result<EagerTensor, Box<dyn Error>> {
+    let property = molecule
+        .get_property("pos")
+        .ok_or("property `pos` is missing")?;
+
+    let pos = match property {
+        Property::Real(pos) => pos,
+        _ => return Err("property `pos` isn’t `Property::Real`".into()),
+    };
+    let tensor = Tensor::from_vec_col_major(vec![3, molecule.num_atoms], pos.clone())?;
+    Ok(runtime.variable_from(tensor)?)
+}
+
+fn get_to_z(
+    molecule: &Molecule,
+    runtime: &Arc<EagerRuntime>,
+    model: &Model,
+) -> Result<EagerTensor, Box<dyn Error>> {
+    let periodic_table = "
+        H                                                                                            He
+        Li Be                                                                         B  C  N  O  F  Ne
+        Na Mg                                                                         Al Si P  S  Cl Ar
+        K  Ca                                           Sc Ti V  Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr
+        Rb Sr                                           Y  Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I  Xe
+        Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W  Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn
+        Fr Ra Ac Th Pa U  Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og
+        ";
+    let element_symbols = periodic_table.split_whitespace();
+
+    let mut element_symbol_to_atomic_number = HashMap::new();
+    for (element_symbol, atomic_number) in zip(element_symbols, 1..) {
+        element_symbol_to_atomic_number.insert(String::from(element_symbol), atomic_number as i64);
+    }
+
+    let atomic_number_to_z: HashMap<i64, i64> = model
+        .atomic_numbers
+        .iter()?
+        .enumerate()
+        .map(|(z, atomic_number)| (*atomic_number, z as i64))
+        .collect();
+
+    let property = molecule
+        .get_property("species")
+        .ok_or("property `species` is missing")?;
+
+    let species = match property {
+        Property::String(species) => species,
+        _ => return Err("property `species` isn’t `Property::String`".into()),
+    };
+
+    let mut colmaj = Vec::new();
+    for element in species.iter() {
+        let atomic_number = element_symbol_to_atomic_number
+            .get(element)
+            .ok_or(format!("the engine doesn’t recognize element {element:?}"))?;
+
+        let z = atomic_number_to_z.get(atomic_number).ok_or(format!(
+            "element {element:?} (atomic number {atomic_number}) is not supported by the model"
+        ))?;
+        colmaj.push(*z);
+    }
+    let tensor = Tensor::from_vec_col_major(vec![molecule.num_atoms], colmaj)?;
+    Ok(runtime.constant_from(tensor)?)
+}
+
 fn evaluate(
     molecule: &mut Molecule,
     runtime: &Arc<EagerRuntime>,
@@ -70,74 +136,14 @@ fn evaluate(
 ) -> Result<(), Box<dyn Error>> {
     let num_i = molecule.num_atoms; // N_atoms in the paper
 
-    let positions = {
-        let Property::Real(colmaj) = molecule
-            .get_property("pos")
-            .ok_or("property `pos` is missing")?
-        else {
-            return Err("property `pos` isn’t `Property::Real`".into());
-        };
-        Tensor::from_vec_col_major(vec![3, num_i], colmaj.clone())?
-    };
-    let positions = runtime.variable_from(positions)?; // [3, num_i] // r_i in the paper
+    let positions = get_positions(molecule, runtime)?; // [3, num_i] // r_i (not r_ij) in the paper
 
     // Note the number z is not exactly the usual atomic number Z.
     // It's just an Id to a atom species
     // so if, helium is not supported by the model,
     // z=0 is hydrogen and z=1 is lithium (not helium) etc..
     // Actually, the order is also not guaranteed (larger z might not mean larger Z)
-    //
-    // to_z [num_i] -> z
-    let to_z = {
-        let periodic_table = "
-            H                                                                                            He
-            Li Be                                                                         B  C  N  O  F  Ne
-            Na Mg                                                                         Al Si P  S  Cl Ar
-            K  Ca                                           Sc Ti V  Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr
-            Rb Sr                                           Y  Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I  Xe
-            Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W  Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn
-            Fr Ra Ac Th Pa U  Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og
-            ";
-        let element_symbols = periodic_table.split_whitespace();
-
-        let mut element_symbol_to_atomic_number = HashMap::new();
-        for (i, element_symbol) in element_symbols.enumerate() {
-            let atomic_number = i as i64 + 1;
-            element_symbol_to_atomic_number.insert(String::from(element_symbol), atomic_number);
-        }
-
-        let atomic_number_to_z: HashMap<i64, i64> = model
-            .atomic_numbers
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .iter()?
-            .enumerate()
-            .map(|(z, atomic_number)| (*atomic_number, z as i64))
-            .collect();
-
-        let Property::String(species) = molecule
-            .get_property("species")
-            .ok_or("property `species` is missing")?
-        else {
-            return Err("property `species` isn’t `Property::String`".into());
-        };
-
-        let mut colmaj = Vec::new();
-        for element in species.iter() {
-            let atomic_number = element_symbol_to_atomic_number
-                .get(element)
-                .ok_or(format!("the engine doesn’t recognize element {element:?}"))?;
-
-            let z = atomic_number_to_z.get(atomic_number).ok_or(format!(
-                "element {element:?} (atomic number {atomic_number}) is not supported by the model"
-            ))?;
-
-            colmaj.push(*z);
-        }
-        Tensor::from_vec_col_major(vec![num_i], colmaj)?
-    };
-    let to_z = runtime.constant_from(to_z)?; // [num_i]
+    let to_z = get_to_z(molecule, runtime, model)?; // [num_i] // Each element points to index z.
 
     // ---- Port `node_e0` ----
 
