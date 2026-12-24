@@ -1280,8 +1280,22 @@ fn calculate_interaction(
         let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
         let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_i]
 
-        // The sum over tilde-k in Eq. (8) in the paper, before the j gathering
         let e_node_feats = session.einsum(&[weight, e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
+
+        // The sum over tilde-k in Eq. (8) in the paper
+        // h_tilde in the notebook
+        let h_tilde = session.gather(
+            // node_feats: 'operand' in the XLA documentation
+            &e_node_feats,
+            &embedding.edge_index_origin, // 'start_indices'
+            GatherConfig {
+                offset_dims: vec![0],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![model.num_k, 1], // 'slice_sizes'
+            },
+        )?;
 
         // ==== 2026-12-03 ====
 
@@ -1346,29 +1360,6 @@ fn calculate_interaction(
         // If I don't use cuda cuEQ or OEQ, `mace.modules.wrapper_ops.TensorProduct` is `e3nn.o3.TensorProduct`.
         // `e3nn.o3.TensorProduct` is defined in `e3nn/o3/_tensor_product/_tensor_product.py`.
 
-        /*
-        print!("\x1b[94m");
-        model["interactions.0.conv_tp.weight"].print()?; // a blank tensor
-        print!("\x1b[39m");
-        std::io::stdout().flush()?;
-        */
-
-        // ==== 2026-12-06 ====
-
-        // The sum over tilde-k in Eq. (8) in the paper
-        let x = session.gather(
-            // node_feats: 'operand' in the XLA documentation
-            &e_node_feats,
-            &embedding.edge_index_origin, // 'start_indices'
-            GatherConfig {
-                offset_dims: vec![0],
-                collapsed_slice_dims: vec![1],
-                start_index_map: vec![1],
-                index_vector_dim: 1,
-                slice_sizes: vec![model.num_k, 1], // 'slice_sizes'
-            },
-        )?;
-
         // About the docs.rs of `CoreOps::gather`, where is "the gather test"?
         //
         // https://docs.pytorch.org/docs/2.14/generated/torch.gather.html
@@ -1382,115 +1373,109 @@ fn calculate_interaction(
         // ==== 2026-12-10 ====
 
         // The sum over j in Eq. (8) in the paper
-        let e_mji = {
-            let x1 = x;
-            let x2 = &embedding.edge_attrs; // called "y" in Python e3nn source; Y in the paper
-            let w = e_tp_weights; // called "real_weight" in Python e3nn source
+        // ~~~~ slices of x2 ~~~~
 
-            // ~~~~ slices of x2 ~~~~
+        let a0 = session.slice(
+            &embedding.edge_attrs,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![1, embedding.num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a0_ = session.reshape(&a0, [1, embedding.num_e])?;
 
-            let a0 = session.slice(
-                x2,
-                SliceConfig {
-                    starts: vec![0, 0],
-                    limits: vec![1, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let a0_ = session.reshape(&a0, [1, embedding.num_e])?;
+        let a1 = session.slice(
+            &embedding.edge_attrs,
+            SliceConfig {
+                starts: vec![1, 0],
+                limits: vec![4, embedding.num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a1_ = session.reshape(&a1, [3, embedding.num_e])?;
 
-            let a1 = session.slice(
-                x2,
-                SliceConfig {
-                    starts: vec![1, 0],
-                    limits: vec![4, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let a1_ = session.reshape(&a1, [3, embedding.num_e])?;
+        let a2 = session.slice(
+            &embedding.edge_attrs,
+            SliceConfig {
+                starts: vec![4, 0],
+                limits: vec![9, embedding.num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a2_ = session.reshape(&a2, [5, embedding.num_e])?;
 
-            let a2 = session.slice(
-                x2,
-                SliceConfig {
-                    starts: vec![4, 0],
-                    limits: vec![9, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let a2_ = session.reshape(&a2, [5, embedding.num_e])?;
+        let a3 = session.slice(
+            &embedding.edge_attrs,
+            SliceConfig {
+                starts: vec![9, 0],
+                limits: vec![16, embedding.num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a3_ = session.reshape(&a3, [7, embedding.num_e])?;
 
-            let a3 = session.slice(
-                x2,
-                SliceConfig {
-                    starts: vec![9, 0],
-                    limits: vec![16, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let a3_ = session.reshape(&a3, [7, embedding.num_e])?;
+        // ~~~~ slices of w ~~~~
 
-            // ~~~~ slices of w ~~~~
+        let b0 = session.slice(
+            &e_tp_weights,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![model.num_k, embedding.num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let b0_ = session.reshape(&b0, [model.num_k, embedding.num_e])?;
 
-            let b0 = session.slice(
-                &w,
-                SliceConfig {
-                    starts: vec![0, 0],
-                    limits: vec![model.num_k, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let b0_ = session.reshape(&b0, [model.num_k, embedding.num_e])?;
+        let b1 = session.slice(
+            &e_tp_weights,
+            SliceConfig {
+                starts: vec![model.num_k, 0],
+                limits: vec![model.num_k * 2, embedding.num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let b1_ = session.reshape(&b1, [model.num_k, embedding.num_e])?;
 
-            let b1 = session.slice(
-                &w,
-                SliceConfig {
-                    starts: vec![model.num_k, 0],
-                    limits: vec![model.num_k * 2, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let b1_ = session.reshape(&b1, [model.num_k, embedding.num_e])?;
+        let b2 = session.slice(
+            &e_tp_weights,
+            SliceConfig {
+                starts: vec![model.num_k * 2, 0],
+                limits: vec![model.num_k * 3, embedding.num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let b2_ = session.reshape(&b2, [model.num_k, embedding.num_e])?;
 
-            let b2 = session.slice(
-                &w,
-                SliceConfig {
-                    starts: vec![model.num_k * 2, 0],
-                    limits: vec![model.num_k * 3, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let b2_ = session.reshape(&b2, [model.num_k, embedding.num_e])?;
+        let b3 = session.slice(
+            &e_tp_weights,
+            SliceConfig {
+                starts: vec![model.num_k * 3, 0],
+                limits: vec![model.num_k * 4, embedding.num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let b3_ = session.reshape(&b3, [model.num_k, embedding.num_e])?;
 
-            let b3 = session.slice(
-                &w,
-                SliceConfig {
-                    starts: vec![model.num_k * 3, 0],
-                    limits: vec![model.num_k * 4, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let b3_ = session.reshape(&b3, [model.num_k, embedding.num_e])?;
+        // ~~~~ einsums ~~~~
 
-            // ~~~~ einsums ~~~~
+        let c0 = session.einsum(&[&h_tilde, &b0_], "ke,ke->ke")?;
+        let c0 = session.einsum(&[&c0, &a0_], "ke,me->mke")?;
+        let c0 = session.reshape(&c0, [model.num_k, embedding.num_e])?;
 
-            let c0 = session.einsum(&[&x1, &b0_], "ke,ke->ke")?;
-            let c0 = session.einsum(&[&c0, &a0_], "ke,me->mke")?;
-            let c0 = session.reshape(&c0, [model.num_k, embedding.num_e])?;
+        let c1 = session.einsum(&[&h_tilde, &b1_], "ke,ke->ke")?;
+        let c1 = session.einsum(&[&c1, &a1_], "ke,me->mke")?;
+        let c1 = session.reshape(&c1, [model.num_k * 3, embedding.num_e])?;
 
-            let c1 = session.einsum(&[&x1, &b1_], "ke,ke->ke")?;
-            let c1 = session.einsum(&[&c1, &a1_], "ke,me->mke")?;
-            let c1 = session.reshape(&c1, [model.num_k * 3, embedding.num_e])?;
+        let c2 = session.einsum(&[&h_tilde, &b2_], "ke,ke->ke")?;
+        let c2 = session.einsum(&[&c2, &a2_], "ke,me->mke")?;
+        let c2 = session.reshape(&c2, [model.num_k * 5, embedding.num_e])?;
 
-            let c2 = session.einsum(&[&x1, &b2_], "ke,ke->ke")?;
-            let c2 = session.einsum(&[&c2, &a2_], "ke,me->mke")?;
-            let c2 = session.reshape(&c2, [model.num_k * 5, embedding.num_e])?;
+        let c3 = session.einsum(&[&h_tilde, &b3_], "ke,ke->ke")?;
+        let c3 = session.einsum(&[&c3, &a3_], "ke,me->mke")?;
+        let c3 = session.reshape(&c3, [model.num_k * 7, embedding.num_e])?;
 
-            let c3 = session.einsum(&[&x1, &b3_], "ke,ke->ke")?;
-            let c3 = session.einsum(&[&c3, &a3_], "ke,me->mke")?;
-            let c3 = session.reshape(&c3, [model.num_k * 7, embedding.num_e])?;
-
-            session.concatenate(&[&c0, &c1, &c2, &c3], 0)? // [num_k * 16, num_e]
-        };
+        let e_mji = session.concatenate(&[&c0, &c1, &c2, &c3], 0)?; // [num_k * 16, num_e]
 
         // ==== 2026-11-11 ====
 
@@ -1518,6 +1503,7 @@ fn calculate_interaction(
             vec![model.num_k * 16, embedding.num_i],
         )?)?;
 
+        // Sum over j in Eq. (8) in the paper
         let message = session.scatter(
             &z,
             &embedding.edge_index_target,
@@ -1585,7 +1571,7 @@ fn calculate_interaction(
 
         // ~+~+~+~
 
-        // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook
+        // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook (???)
 
         let b0 = session.slice(
             &layer.interaction_linear_weight,
