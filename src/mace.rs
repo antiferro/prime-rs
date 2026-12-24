@@ -61,86 +61,96 @@ pub fn run(
 // “The notebook” refers to: https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU
 
 struct Embedding {
+    positions: EagerTensor,
+    to_z: EagerTensor,
+
     num_i: usize,
 }
 impl Embedding {
-    fn new(molecule: &Molecule) -> Result<Self, Box<dyn Error>> {
+    fn new(
+        molecule: &Molecule,
+        runtime: &Arc<EagerRuntime>,
+        model: &Model,
+    ) -> Result<Self, Box<dyn Error>> {
         let num_i = molecule.num_atoms; // N_atoms in the paper
 
-        Ok(Self { num_i })
+        let positions = {
+            let property = molecule
+                .get_property("pos")
+                .ok_or("property `pos` is missing")?;
+
+            let pos = match property {
+                Property::Real(pos) => pos,
+                _ => return Err("property `pos` isn’t `Property::Real`".into()),
+            };
+
+            let tensor = Tensor::from_vec_col_major(vec![3, num_i], pos.clone())?;
+            runtime.variable_from(tensor)? // [3, num_i] // r_i (not r_ij) in the paper
+        };
+
+        // Note the number z is not exactly the usual atomic number Z.
+        // It's just an Id to a atom species
+        // so if, helium is not supported by the model,
+        // z=0 is hydrogen and z=1 is lithium (not helium) etc..
+        // Actually, the order is also not guaranteed (larger z might not mean larger Z)
+        let to_z = {
+            let periodic_table = "
+                H                                                                                            He
+                Li Be                                                                         B  C  N  O  F  Ne
+                Na Mg                                                                         Al Si P  S  Cl Ar
+                K  Ca                                           Sc Ti V  Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr
+                Rb Sr                                           Y  Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I  Xe
+                Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W  Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn
+                Fr Ra Ac Th Pa U  Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og
+                ";
+            let element_symbols = periodic_table.split_whitespace();
+
+            let mut element_symbol_to_atomic_number = HashMap::new();
+            for (element_symbol, atomic_number) in zip(element_symbols, 1..) {
+                element_symbol_to_atomic_number
+                    .insert(String::from(element_symbol), atomic_number as i64);
+            }
+
+            let atomic_number_to_z: HashMap<i64, i64> = model
+                .atomic_numbers
+                .iter()?
+                .enumerate()
+                .map(|(z, atomic_number)| (*atomic_number, z as i64))
+                .collect();
+
+            let property = molecule
+                .get_property("species")
+                .ok_or("property `species` is missing")?;
+
+            let species = match property {
+                Property::String(species) => species,
+                _ => return Err("property `species` isn’t `Property::String`".into()),
+            };
+
+            let mut colmaj = Vec::new();
+            for element in species.iter() {
+                let atomic_number = element_symbol_to_atomic_number
+                    .get(element)
+                    .ok_or(format!("the engine doesn’t recognize element {element:?}"))?;
+
+                let z = atomic_number_to_z.get(atomic_number).ok_or(format!(
+                    "the model doesn’t support element {element:?} (atomic number {atomic_number})"
+                ))?;
+                colmaj.push(*z);
+            }
+            let tensor = Tensor::from_vec_col_major(vec![molecule.num_atoms], colmaj)?;
+            runtime.constant_from(tensor)? // [num_i] // Each element points to index z.
+        };
+
+        Ok(Self {
+            positions,
+            to_z,
+            num_i,
+        })
     }
-}
-
-fn get_positions(
-    molecule: &Molecule,
-    runtime: &Arc<EagerRuntime>,
-) -> Result<EagerTensor, Box<dyn Error>> {
-    let property = molecule
-        .get_property("pos")
-        .ok_or("property `pos` is missing")?;
-
-    let pos = match property {
-        Property::Real(pos) => pos,
-        _ => return Err("property `pos` isn’t `Property::Real`".into()),
-    };
-    let tensor = Tensor::from_vec_col_major(vec![3, molecule.num_atoms], pos.clone())?;
-    Ok(runtime.variable_from(tensor)?)
-}
-
-fn get_to_z(
-    molecule: &Molecule,
-    runtime: &Arc<EagerRuntime>,
-    model: &Model,
-) -> Result<EagerTensor, Box<dyn Error>> {
-    let periodic_table = "
-        H                                                                                            He
-        Li Be                                                                         B  C  N  O  F  Ne
-        Na Mg                                                                         Al Si P  S  Cl Ar
-        K  Ca                                           Sc Ti V  Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr
-        Rb Sr                                           Y  Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I  Xe
-        Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W  Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn
-        Fr Ra Ac Th Pa U  Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og
-        ";
-    let element_symbols = periodic_table.split_whitespace();
-
-    let mut element_symbol_to_atomic_number = HashMap::new();
-    for (element_symbol, atomic_number) in zip(element_symbols, 1..) {
-        element_symbol_to_atomic_number.insert(String::from(element_symbol), atomic_number as i64);
-    }
-
-    let atomic_number_to_z: HashMap<i64, i64> = model
-        .atomic_numbers
-        .iter()?
-        .enumerate()
-        .map(|(z, atomic_number)| (*atomic_number, z as i64))
-        .collect();
-
-    let property = molecule
-        .get_property("species")
-        .ok_or("property `species` is missing")?;
-
-    let species = match property {
-        Property::String(species) => species,
-        _ => return Err("property `species` isn’t `Property::String`".into()),
-    };
-
-    let mut colmaj = Vec::new();
-    for element in species.iter() {
-        let atomic_number = element_symbol_to_atomic_number
-            .get(element)
-            .ok_or(format!("the engine doesn’t recognize element {element:?}"))?;
-
-        let z = atomic_number_to_z.get(atomic_number).ok_or(format!(
-            "element {element:?} (atomic number {atomic_number}) is not supported by the model"
-        ))?;
-        colmaj.push(*z);
-    }
-    let tensor = Tensor::from_vec_col_major(vec![molecule.num_atoms], colmaj)?;
-    Ok(runtime.constant_from(tensor)?)
 }
 
 fn get_edge_index(
-    positions: &EagerTensor,
     embedding: &Embedding,
     runtime: &Arc<EagerRuntime>,
     model: &Model,
@@ -151,7 +161,7 @@ fn get_edge_index(
         let mut edge_index_target_colmaj = Vec::new();
         let mut num_e = 0;
 
-        let positions = positions.tensor_read().as_tensor().unwrap();
+        let positions = embedding.positions.tensor_read().as_tensor().unwrap();
 
         for index1 in 0..embedding.num_i {
             for index2 in 0..embedding.num_i {
@@ -211,17 +221,7 @@ fn evaluate(
     engine: &mut CpuEngine,
 ) -> Result<(), Box<dyn Error>> {
     ////////////////////////////////////////////////////////////////////////////////////////////////
-
-    let embedding = Embedding::new(molecule)?;
-
-    let positions = get_positions(molecule, runtime)?; // [3, num_i] // r_i (not r_ij) in the paper
-
-    // Note the number z is not exactly the usual atomic number Z.
-    // It's just an Id to a atom species
-    // so if, helium is not supported by the model,
-    // z=0 is hydrogen and z=1 is lithium (not helium) etc..
-    // Actually, the order is also not guaranteed (larger z might not mean larger Z)
-    let to_z = get_to_z(molecule, runtime, model)?; // [num_i] // Each element points to index z.
+    let embedding = Embedding::new(molecule, runtime, model)?;
 
     // ---- Port edge_attrs ----
 
@@ -253,7 +253,7 @@ fn evaluate(
     // TODO: The code below that obtain `e_vectors` and `lengths`
     // could be folded inside `get_edge_index`.
     let (edge_index_origin, edge_index_target, num_e) =
-        get_edge_index(&positions, &embedding, runtime, model, engine)?;
+        get_edge_index(&embedding, runtime, model, engine)?;
 
     let num_k = model.num_k; // TODO: Do not hardcode
 
@@ -266,7 +266,7 @@ fn evaluate(
         // position_origin[e] = position[edge_index_origin_[e]]
         // gather again
         let e_position_origin = s.gather(
-            &positions,
+            &embedding.positions,
             &edge_index_origin,
             GatherConfig {
                 offset_dims: vec![0],
@@ -278,7 +278,7 @@ fn evaluate(
         )?;
 
         let e_position_target = s.gather(
-            &positions,
+            &embedding.positions,
             &edge_index_target,
             GatherConfig {
                 offset_dims: vec![0],
@@ -536,7 +536,7 @@ fn evaluate(
 
         session.gather(
             atomic_energies,
-            &to_z,
+            &embedding.to_z,
             GatherConfig {
                 offset_dims: vec![],
                 collapsed_slice_dims: vec![0],
@@ -656,7 +656,7 @@ fn evaluate(
 
         session.gather(
             weight,
-            &to_z,
+            &embedding.to_z,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -676,7 +676,15 @@ fn evaluate(
 
     for layer in model.layers.iter() {
         // The second term of the RHS of Eq. (12) in the paper
-        let e_sc = calculate_sc(&e_node_feats, layer, model, engine, num_k, runtime, &to_z)?;
+        let e_sc = calculate_sc(
+            &e_node_feats,
+            layer,
+            model,
+            engine,
+            num_k,
+            runtime,
+            &embedding,
+        )?;
 
         let e_node_feats_ = calculate_interaction(
             &e_node_feats,
@@ -696,8 +704,15 @@ fn evaluate(
         // sc.print()?; // [128, num_i]
         //
 
-        e_node_feats =
-            calculate_product(&e_node_feats_, engine, num_k, &e_sc, layer, runtime, &to_z)?;
+        e_node_feats = calculate_product(
+            &e_node_feats_,
+            engine,
+            num_k,
+            &e_sc,
+            layer,
+            runtime,
+            &embedding,
+        )?;
 
         // node_feats.print()?; // [128, num_i]
 
@@ -1055,7 +1070,7 @@ fn evaluate(
     {
         runtime.with_eager_session(engine, |s| s.backward(&inter_e))?;
 
-        let grad = positions.grad(); // result
+        let grad = embedding.positions.grad(); // result
 
         let grad = grad.unwrap(); // option
 
@@ -1181,7 +1196,7 @@ fn calculate_product(
     e_sc: &EagerTensor,
     layer: &Layer,
     runtime: &Arc<EagerRuntime>,
-    to_z: &EagerTensor,
+    embedding: &Embedding,
 ) -> tenferro_ad::Result<EagerTensor> {
     runtime.with_eager_session(engine, |session| {
         // ---- port self.symmetric_contractions ----
@@ -1207,7 +1222,7 @@ fn calculate_product(
         let weight = &layer.symmetric_contractions_contractions_0_weights_max; // [num_k, 23, num_z]
         let weight = &session.gather(
             weight,
-            to_z,
+            &embedding.to_z,
             GatherConfig {
                 offset_dims: vec![0, 1],
                 collapsed_slice_dims: vec![2],
@@ -1224,7 +1239,7 @@ fn calculate_product(
         let weight = &layer.symmetric_contractions_contractions_0_weights_0; // [num_k, 4, num_z]
         let weight = &session.gather(
             weight,
-            to_z,
+            &embedding.to_z,
             GatherConfig {
                 offset_dims: vec![0, 1],
                 collapsed_slice_dims: vec![2],
@@ -1242,7 +1257,7 @@ fn calculate_product(
         let weight = &layer.symmetric_contractions_contractions_0_weights_1; // [num_k, 1, num_z]
         let weight = &session.gather(
             weight,
-            to_z,
+            &embedding.to_z,
             GatherConfig {
                 offset_dims: vec![0, 1],
                 collapsed_slice_dims: vec![2],
@@ -1291,7 +1306,7 @@ fn calculate_sc(
     engine: &mut CpuEngine,
     num_k: usize,
     runtime: &Arc<EagerRuntime>,
-    to_z: &EagerTensor,
+    embedding: &Embedding,
 ) -> tenferro_ad::Result<EagerTensor> {
     runtime.with_eager_session(engine, |session| {
         // `sc` is the result tensor of `self.skip_tp`.
@@ -1309,7 +1324,7 @@ fn calculate_sc(
         let weight = &session.scale_real(weight, 1.0 / ((model.num_z * num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
         let weight = &session.gather(
             weight,
-            to_z,
+            &embedding.to_z,
             GatherConfig {
                 offset_dims: vec![0, 2],
                 collapsed_slice_dims: vec![1],
