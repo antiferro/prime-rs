@@ -60,6 +60,17 @@ pub fn run(
 // “The paper” refers to: https://arxiv.org/abs/2206.07697
 // “The notebook” refers to: https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU
 
+struct Embedding {
+    num_i: usize,
+}
+impl Embedding {
+    fn new(molecule: &Molecule) -> Result<Self, Box<dyn Error>> {
+        let num_i = molecule.num_atoms; // N_atoms in the paper
+
+        Ok(Self { num_i })
+    }
+}
+
 fn get_positions(
     molecule: &Molecule,
     runtime: &Arc<EagerRuntime>,
@@ -130,7 +141,7 @@ fn get_to_z(
 
 fn get_edge_index(
     positions: &EagerTensor,
-    num_i: usize,
+    embedding: &Embedding,
     runtime: &Arc<EagerRuntime>,
     model: &Model,
     engine: &mut CpuEngine,
@@ -142,8 +153,8 @@ fn get_edge_index(
 
         let positions = positions.tensor_read().as_tensor().unwrap();
 
-        for index1 in 0..num_i {
-            for index2 in 0..num_i {
+        for index1 in 0..embedding.num_i {
+            for index2 in 0..embedding.num_i {
                 if index1 == index2 {
                     continue;
                 };
@@ -199,7 +210,9 @@ fn evaluate(
     model: &Model,
     engine: &mut CpuEngine,
 ) -> Result<(), Box<dyn Error>> {
-    let num_i = molecule.num_atoms; // N_atoms in the paper
+    ////////////////////////////////////////////////////////////////////////////////////////////////
+
+    let embedding = Embedding::new(molecule)?;
 
     let positions = get_positions(molecule, runtime)?; // [3, num_i] // r_i (not r_ij) in the paper
 
@@ -209,153 +222,6 @@ fn evaluate(
     // z=0 is hydrogen and z=1 is lithium (not helium) etc..
     // Actually, the order is also not guaranteed (larger z might not mean larger Z)
     let to_z = get_to_z(molecule, runtime, model)?; // [num_i] // Each element points to index z.
-
-    // ---- Port `node_e0` ----
-
-    // `ScaleShiftMACE` is decended from `MACE`.
-    // `self.atomic_energies_fn` is assigned a value `AtomicEnergiesBlock(atomic_energies)` in `MACE.__init__`.
-    // `atomic_energies` is inside the .model. It's named `atomic_energies_fn.atomic_energies`.
-    // `AtomicEnergiesBlock` is defined in `mace/modules/blocks.py`.
-    // The configuration I'm testing now (CH3OCOOCH3) gives a zero-vector with shape [num_i] for `node_heads`,
-    // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
-    // (actually a colvec becomes a rowvec in PyTorch).
-
-    // e_node_e0[i] = model.atomic_energies[to_z[i]]
-    let e_node_e0 = runtime.with_eager_session(engine, |session| {
-        let atomic_energies = &model.atomic_energies; // [num_z]
-
-        session.gather(
-            atomic_energies,
-            &to_z,
-            GatherConfig {
-                offset_dims: vec![],
-                collapsed_slice_dims: vec![0],
-                start_index_map: vec![0],
-                index_vector_dim: 1,
-                slice_sizes: vec![1],
-            },
-        ) // [num_i]
-    })?;
-
-    // ---- Port `e0` ----
-
-    // `scatter_sum` is defined in `mace/tools/scatter`.
-
-    let e_e0 = runtime.with_eager_session(engine, |s| s.einsum(&[&e_node_e0], "i->"))?; // []
-
-    // ---- Port `node_feats = self.node_embeddig(data["node_attrs"])` ----
-
-    // `self.node_embedding` is assigned `LinearNodeEmbeddingBlock` in `MACE.__init__`.
-    // `LinearNodeEmbeddingBlock` is defined in `mace/modules/blocks.py`.
-    // `LinearNodeEmbeddingBlock` has an attribute `self.linear`, which is assigned `mace.modules.wrapper_ops.Linear`.
-    // `mace.modules.wrapper_ops.Linear` has a branch whether cuET (maybe Cuda optimized for O(3)) is available or not. I'll go NOT.
-    // Then there is `o3.Linear` inside `mace.modules.wrappper_ops.Linear`.
-    // `o3.Linear` is defined in the Python package `e3nn`.
-    // `cd ~/Desktop; git clone https://github.com/e3nn/e3nn`
-    // `o3.Linear` is defined in `e3nn/e3nn/o3/_linear.py`.
-    // `o3.Linear.forward` has `self._compiled_main`.
-    // There is `self._codegen_register({"_compiled_main": graphmod})` inside `o3.Linear.__init__`.
-    // `graphmod` is the first item of the result tuple of _codegen_linear.
-    // `_codegen_linear` is defined in e3nn/e3nn/o3/_linear.py.
-
-    // Then I have to learn from the e3nn source code.
-    // I want to put breakpoints and prints in e3nn source code.
-    // However, e3nn is outside the mace project.
-    // So follow this:
-    //
-    // 1. Download a copy of e3nn version 0.4.4. Goto the e3nn repo, select v0.4.4 tag, download, and extract (unzip) it.
-    // 2. Change a line in mace's setup.cfg: `e3nn==0.4.4` to `e3nn @ file:://path/to/e3nn-0.4.4`.
-    // 3. Inside mace's root dir, run `uv pip install -e ".[dev]" (see https://github.com/ACEsuit/mace#development)
-    // 4. Change something on my local copy of e3nn-0.4.4.
-    //    then run `uv pip install --force-reinstall "e3nn @ file://path/to/e3nn-0.4.4 && uv run mace_eval_configs ...`.
-    //    What I changed in the local copy applies!
-    // 5. Repeat until I understand and port into my rust code what e3nn does.
-
-    // The tensor calculation of `Linear` seems to be "compiled" (graphed) by _codegen_linear.
-
-    // ==== 2026-11-28 ====
-
-    // `e3nn.o3.Linear` has ten constructor arguments.
-    //
-    // - irreps_in:          `e3.Irreps([(num_elements, (0, 1)])                         (in mace/modules/models.py)
-    // - irreps_out:         `e3.Irreps([(hidden_irreps.count(o3.Irrep(0, 1)), (0, 1))]) (in mace/modules/models.py)
-    // - f_in:               Not set. Fall back to default `None`.
-    // - f_out:              Not set. Fall back to default `None`.
-    // - internal_weights:   True                                                        (in mace/modules/wrapper_ops.py)
-    // - shared_weights:     True                                                        (in mace/modules/wrapper_ops.py)
-    // - instructions:       Not set. Fall back to default `None`.
-    // - biases:             Not set. Fall back to default `False`. (That may explain why bias is blank)
-    // - path_normalization: Not set. Fall back to default `"element"`.
-    // - _optimize_einsums:  Not set. Fall back to default `None`.
-
-    // My current understanding is (perhaps wrong) that e3nn.o3.Linear is
-    // an E(3) equivalent version of the linear block (x -> Wx+b etc.).
-
-    // [I'm writing about e3nn/e3nn/o3/_linear.py...]
-    // graph_mod (= self._compiled_main) is named graphmod_out inside _codegen_linear and is instance of `torch.fx.GraphModule`.
-    // According to the result of `dir(self._compiled_main)`, `GraphModule` have `code`
-    // and according to Pytorch Doc (https://docs.pytorch.org/docs/main/fx.html#torch.fx.GraphModule.code) it's
-    // a Python script in str form!
-    // `print(self._compiled_main.code)` and I now see a python script!
-    //
-    // Then I copy the printed python script into the code before `self._compiled_main(features, weight, bias)`.
-    //
-    // Problems...
-    // - `print(self._compiled_main.code)` gives `_0 = __torch__.torch.functional.___torch_mangle_0.tensordot`. What is this?
-    // - It gives `torch.size` but I don't find `torch.size` in the official pytorch doc (v2.15.0)... What is this??? THere is `torch.Size` though.
-    // - It gives `torch.slice` so I searched the official PyTorch doc (v2.15) then there is no `torch.slice`
-    //   but `torch.slice_{copy,inverse,scatter}` are there; I clicked on `torch.slice_copy` and it says "Performs the same operation as torch.slice() [...]".
-    //   Isn't there `torch.slice`!?
-    // - It gives `torch.add` with the second arguments of it being a Python `list`. And Python complains it for `TypeError`.
-    // Is self._compiled_main.code really a valid Python code?? Perhaps it's just a pseudocode? Perhaps it generates code for an older version of PyTorch?
-    //
-    // https://docs.pytorch.org/docs/2.15/fx.html#debugging-the-generated-code
-    //
-    // Succeded to get the same tensor as `_compiled_main` with the generated code (`_compiled_main.code`)!
-    // Replace as follows...
-    // - `__torch__.torch.functional.___torch_mangle_0.tensordot` -> `torch.tensordot`
-    // - `torch.size(x)` -> `x.size()`
-    // - `torch.slice(getattr_1, 0, -1)`, for example -> `getattr_1[0]`
-    // - `_1 = torch_slice(reshape_2, 0, 0, <whatever?>)` -> just `_1 = reshape_2`
-    //   922...807 = 1 << 63)
-    // - `torch.add(getitem, [128])`, for example -> `[getitem, 128]` (Use Python's list! Calling it `add` confused me VERY much! It was no tensor addition at all; It's more like tensor cat!)
-    //   Or torch.add(getattr_4, [-1]) -> `[*getitem, -1]` (2026-12-09)
-    // - `annotate(List[int], [])` -> `[]` (2026-12-06)
-    // - !!!!! `torch.expand(empty, getitem2)` -> `empty.expand(1, 1, getitem2)` add 1's accodingly! (in this case getitem2 is the size of 3rd dimension) (2026-12-06)
-    //   => I was wrong. `torch.expand(empty, getitem2)` -> `empty.expand(getitem2)`; Do not add 1's! (2026-12-10)
-    // - `torch.broadcast_tensors([expand, expand_1])` -> remove `[` and `]`. (2026-12-06)
-    // - `torch.broatcast_to(x1, add)` -> change `add` to `tuple(add)`. (2026-12-06)
-    // - ```
-    //   _2 = torch.slice(reshape_1, 0, 0, 922...807)
-    //   getitem_7 = torch.slice(_3, 1, 4, 9)
-    //   ```
-    //    |
-    //    V
-    //   ```
-    //   getitem_7 = reshape_1[:, 4:9]
-    //   ```
-    //   (2026-12-09)
-
-    // ==== 2026-11-29 ====
-
-    // e_node_feats[k, i] = weight[k, to_z[i]]
-    let mut e_node_feats = runtime.with_eager_session(engine, |session| {
-        let weight = &model.node_embedding_linear_weight; // [num_k*num_z]
-        let weight = &session.reshape(weight, [model.num_k, model.num_z])?; // [num_k, num_z]
-        let weight = &session.scale_real(weight, 1.0 / (model.num_z as f64).sqrt())?; // [num_k, num_z]
-
-        session.gather(
-            weight,
-            &to_z,
-            GatherConfig {
-                offset_dims: vec![0],
-                collapsed_slice_dims: vec![1],
-                start_index_map: vec![1],
-                index_vector_dim: 1,
-                slice_sizes: vec![model.num_k, 1],
-            },
-        )
-    })?; // [num_k, num_i]
 
     // ---- Port edge_attrs ----
 
@@ -387,11 +253,7 @@ fn evaluate(
     // TODO: The code below that obtain `e_vectors` and `lengths`
     // could be folded inside `get_edge_index`.
     let (edge_index_origin, edge_index_target, num_e) =
-        get_edge_index(&positions, num_i, runtime, model, engine)?;
-
-    // I just noticed tenferro becomes v0.17!
-    // around 2h ago!
-    // tenferro-einsum moves out to tenferro-sci-rs
+        get_edge_index(&positions, &embedding, runtime, model, engine)?;
 
     let num_k = model.num_k; // TODO: Do not hardcode
 
@@ -429,32 +291,11 @@ fn evaluate(
 
         s.sub(&e_position_target, &e_position_origin)
     })?;
-    // println!("{e_vectors:?}");
-    // println!("{:?}", e_vectors.into_value()?);
-    // vectors.print()?;
-    // e_vectors.into_value()?.print()?; // ok
-
-    // runtime.with_eager_session(engine, |s| s.backward(&e_vectors))?;
-    // NonScalarGrad
-
-    // let grad = positions.grad()?.unwrap(); // None returned
-    // println!("{grad:?}");
 
     let e_lengths = runtime.with_eager_session(engine, |s| {
         let a = s.reduce_sum_squares(&e_vectors, Some(&[0]))?;
         s.sqrt(&a)
-        // I could not chain the operations anymore because `&self` is not `Tensor` but `s`
     })?; // [num_e]
-    // into_value causes `NotUnique` error
-
-    // [num_e, 2]
-    // edge_index.print()?;
-
-    // [1, num_e]
-    // lengths.print()?;
-
-    // [3, num_e]
-    // vectors.print()?;
 
     // The reference implemantation (pytorch mace) with mace-mp-0a-small.model
     // returns edge_attrs (Ylm) up to Y3m (16 values; num_y := 16)
@@ -660,34 +501,6 @@ fn evaluate(
 
             let a = s.scale_real(&e_lengths, 1.0 / model.r_max)?; // r / r_max
 
-            /*
-            e_one
-                .sub(
-                    &a.pow(
-                        &Tensor::from_vec_col_major(vec![], vec![model.p])?,
-                        engine,
-                    )?
-                    .scale_real((model.p + 1.0) * (model.p + 2.0) / 2.0, engine)?,
-                    engine,
-                )?
-                .add(
-                    &a.pow(
-                        &Tensor::from_vec_col_major(vec![], vec![model.p + 1.0])?,
-                        engine,
-                    )?
-                    .scale_real(model.p * (model.p + 2.0), engine)?,
-                    engine,
-                )?
-                .sub(
-                    &a.pow(
-                        &Tensor::from_vec_col_major(vec![], vec![model.p + 2.0])?,
-                        engine,
-                    )?
-                    .scale_real(model.p * (model.p + 1.0) / 2.0, engine)?,
-                    engine,
-                )?
-            */
-
             let b0 = s.pow(&a, &e_p0)?;
             let b0 = s.scale_real(&b0, (model.p + 1.0) * (model.p + 2.0) / 2.0)?;
 
@@ -704,6 +517,155 @@ fn evaluate(
 
         s.mul(&radial, &fcut)
     })?; // [num_n, num_e] // j (not the subscript one) in the "Deep Dive" notebook
+
+    ////////////////////////////////////////////////////////////////////////////////////////////////
+
+    // ---- Port `node_e0` ----
+
+    // `ScaleShiftMACE` is decended from `MACE`.
+    // `self.atomic_energies_fn` is assigned a value `AtomicEnergiesBlock(atomic_energies)` in `MACE.__init__`.
+    // `atomic_energies` is inside the .model. It's named `atomic_energies_fn.atomic_energies`.
+    // `AtomicEnergiesBlock` is defined in `mace/modules/blocks.py`.
+    // The configuration I'm testing now (CH3OCOOCH3) gives a zero-vector with shape [num_i] for `node_heads`,
+    // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
+    // (actually a colvec becomes a rowvec in PyTorch).
+
+    // e_node_e0[i] = model.atomic_energies[to_z[i]]
+    let e_node_e0 = runtime.with_eager_session(engine, |session| {
+        let atomic_energies = &model.atomic_energies; // [num_z]
+
+        session.gather(
+            atomic_energies,
+            &to_z,
+            GatherConfig {
+                offset_dims: vec![],
+                collapsed_slice_dims: vec![0],
+                start_index_map: vec![0],
+                index_vector_dim: 1,
+                slice_sizes: vec![1],
+            },
+        ) // [num_i]
+    })?;
+
+    // ---- Port `e0` ----
+
+    // `scatter_sum` is defined in `mace/tools/scatter`.
+
+    let e_e0 = runtime.with_eager_session(engine, |s| s.einsum(&[&e_node_e0], "i->"))?; // []
+
+    // ---- Port `node_feats = self.node_embeddig(data["node_attrs"])` ----
+
+    // `self.node_embedding` is assigned `LinearNodeEmbeddingBlock` in `MACE.__init__`.
+    // `LinearNodeEmbeddingBlock` is defined in `mace/modules/blocks.py`.
+    // `LinearNodeEmbeddingBlock` has an attribute `self.linear`, which is assigned `mace.modules.wrapper_ops.Linear`.
+    // `mace.modules.wrapper_ops.Linear` has a branch whether cuET (maybe Cuda optimized for O(3)) is available or not. I'll go NOT.
+    // Then there is `o3.Linear` inside `mace.modules.wrappper_ops.Linear`.
+    // `o3.Linear` is defined in the Python package `e3nn`.
+    // `cd ~/Desktop; git clone https://github.com/e3nn/e3nn`
+    // `o3.Linear` is defined in `e3nn/e3nn/o3/_linear.py`.
+    // `o3.Linear.forward` has `self._compiled_main`.
+    // There is `self._codegen_register({"_compiled_main": graphmod})` inside `o3.Linear.__init__`.
+    // `graphmod` is the first item of the result tuple of _codegen_linear.
+    // `_codegen_linear` is defined in e3nn/e3nn/o3/_linear.py.
+
+    // Then I have to learn from the e3nn source code.
+    // I want to put breakpoints and prints in e3nn source code.
+    // However, e3nn is outside the mace project.
+    // So follow this:
+    //
+    // 1. Download a copy of e3nn version 0.4.4. Goto the e3nn repo, select v0.4.4 tag, download, and extract (unzip) it.
+    // 2. Change a line in mace's setup.cfg: `e3nn==0.4.4` to `e3nn @ file:://path/to/e3nn-0.4.4`.
+    // 3. Inside mace's root dir, run `uv pip install -e ".[dev]" (see https://github.com/ACEsuit/mace#development)
+    // 4. Change something on my local copy of e3nn-0.4.4.
+    //    then run `uv pip install --force-reinstall "e3nn @ file://path/to/e3nn-0.4.4 && uv run mace_eval_configs ...`.
+    //    What I changed in the local copy applies!
+    // 5. Repeat until I understand and port into my rust code what e3nn does.
+
+    // The tensor calculation of `Linear` seems to be "compiled" (graphed) by _codegen_linear.
+
+    // ==== 2026-11-28 ====
+
+    // `e3nn.o3.Linear` has ten constructor arguments.
+    //
+    // - irreps_in:          `e3.Irreps([(num_elements, (0, 1)])                         (in mace/modules/models.py)
+    // - irreps_out:         `e3.Irreps([(hidden_irreps.count(o3.Irrep(0, 1)), (0, 1))]) (in mace/modules/models.py)
+    // - f_in:               Not set. Fall back to default `None`.
+    // - f_out:              Not set. Fall back to default `None`.
+    // - internal_weights:   True                                                        (in mace/modules/wrapper_ops.py)
+    // - shared_weights:     True                                                        (in mace/modules/wrapper_ops.py)
+    // - instructions:       Not set. Fall back to default `None`.
+    // - biases:             Not set. Fall back to default `False`. (That may explain why bias is blank)
+    // - path_normalization: Not set. Fall back to default `"element"`.
+    // - _optimize_einsums:  Not set. Fall back to default `None`.
+
+    // My current understanding is (perhaps wrong) that e3nn.o3.Linear is
+    // an E(3) equivalent version of the linear block (x -> Wx+b etc.).
+
+    // [I'm writing about e3nn/e3nn/o3/_linear.py...]
+    // graph_mod (= self._compiled_main) is named graphmod_out inside _codegen_linear and is instance of `torch.fx.GraphModule`.
+    // According to the result of `dir(self._compiled_main)`, `GraphModule` have `code`
+    // and according to Pytorch Doc (https://docs.pytorch.org/docs/main/fx.html#torch.fx.GraphModule.code) it's
+    // a Python script in str form!
+    // `print(self._compiled_main.code)` and I now see a python script!
+    //
+    // Then I copy the printed python script into the code before `self._compiled_main(features, weight, bias)`.
+    //
+    // Problems...
+    // - `print(self._compiled_main.code)` gives `_0 = __torch__.torch.functional.___torch_mangle_0.tensordot`. What is this?
+    // - It gives `torch.size` but I don't find `torch.size` in the official pytorch doc (v2.15.0)... What is this??? THere is `torch.Size` though.
+    // - It gives `torch.slice` so I searched the official PyTorch doc (v2.15) then there is no `torch.slice`
+    //   but `torch.slice_{copy,inverse,scatter}` are there; I clicked on `torch.slice_copy` and it says "Performs the same operation as torch.slice() [...]".
+    //   Isn't there `torch.slice`!?
+    // - It gives `torch.add` with the second arguments of it being a Python `list`. And Python complains it for `TypeError`.
+    // Is self._compiled_main.code really a valid Python code?? Perhaps it's just a pseudocode? Perhaps it generates code for an older version of PyTorch?
+    //
+    // https://docs.pytorch.org/docs/2.15/fx.html#debugging-the-generated-code
+    //
+    // Succeded to get the same tensor as `_compiled_main` with the generated code (`_compiled_main.code`)!
+    // Replace as follows...
+    // - `__torch__.torch.functional.___torch_mangle_0.tensordot` -> `torch.tensordot`
+    // - `torch.size(x)` -> `x.size()`
+    // - `torch.slice(getattr_1, 0, -1)`, for example -> `getattr_1[0]`
+    // - `_1 = torch_slice(reshape_2, 0, 0, <whatever?>)` -> just `_1 = reshape_2`
+    //   922...807 = 1 << 63)
+    // - `torch.add(getitem, [128])`, for example -> `[getitem, 128]` (Use Python's list! Calling it `add` confused me VERY much! It was no tensor addition at all; It's more like tensor cat!)
+    //   Or torch.add(getattr_4, [-1]) -> `[*getitem, -1]` (2026-12-09)
+    // - `annotate(List[int], [])` -> `[]` (2026-12-06)
+    // - !!!!! `torch.expand(empty, getitem2)` -> `empty.expand(1, 1, getitem2)` add 1's accodingly! (in this case getitem2 is the size of 3rd dimension) (2026-12-06)
+    //   => I was wrong. `torch.expand(empty, getitem2)` -> `empty.expand(getitem2)`; Do not add 1's! (2026-12-10)
+    // - `torch.broadcast_tensors([expand, expand_1])` -> remove `[` and `]`. (2026-12-06)
+    // - `torch.broatcast_to(x1, add)` -> change `add` to `tuple(add)`. (2026-12-06)
+    // - ```
+    //   _2 = torch.slice(reshape_1, 0, 0, 922...807)
+    //   getitem_7 = torch.slice(_3, 1, 4, 9)
+    //   ```
+    //    |
+    //    V
+    //   ```
+    //   getitem_7 = reshape_1[:, 4:9]
+    //   ```
+    //   (2026-12-09)
+
+    // ==== 2026-11-29 ====
+
+    // e_node_feats[k, i] = weight[k, to_z[i]]
+    let mut e_node_feats = runtime.with_eager_session(engine, |session| {
+        let weight = &model.node_embedding_linear_weight; // [num_k*num_z]
+        let weight = &session.reshape(weight, [model.num_k, model.num_z])?; // [num_k, num_z]
+        let weight = &session.scale_real(weight, 1.0 / (model.num_z as f64).sqrt())?; // [num_k, num_z]
+
+        session.gather(
+            weight,
+            &to_z,
+            GatherConfig {
+                offset_dims: vec![0],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![model.num_k, 1],
+            },
+        )
+    })?; // [num_k, num_i]
 
     // ---- Port 'Interaction' and 'Product' ----
     // Eq. (12) in the paper
@@ -722,7 +684,7 @@ fn evaluate(
             &e_edge_feats,
             num_e,
             &e_edge_attrs,
-            num_i,
+            &embedding,
             layer,
             num_k,
             &edge_index_origin,
@@ -889,7 +851,7 @@ fn evaluate(
 
     let mut node_es_list = {
         let mut node_es_list = Vec::new();
-        let x = Tensor::zeros(DType::F64, vec![num_i])?;
+        let x = Tensor::zeros(DType::F64, vec![embedding.num_i])?;
         let x = runtime.constant_from(x)?;
         node_es_list.push(x);
         node_es_list
@@ -1006,7 +968,8 @@ fn evaluate(
         let mut vec = Vec::new();
         for node_es in &node_es_list {
             // node_es // [num_i]
-            let node_es = runtime.with_eager_session(engine, |s| s.reshape(node_es, [num_i, 1]))?;
+            let node_es =
+                runtime.with_eager_session(engine, |s| s.reshape(node_es, [embedding.num_i, 1]))?;
             vec.push(node_es);
         }
         vec
@@ -1367,7 +1330,7 @@ fn calculate_interaction(
     e_edge_feats: &EagerTensor,
     num_e: usize,
     e_edge_attrs: &EagerTensor,
-    num_i: usize,
+    embedding: &Embedding,
     layer: &Layer,
     num_k: usize,
     edge_index_origin: &EagerTensor,
@@ -1641,7 +1604,10 @@ fn calculate_interaction(
         //
         // message[j, i] = ∑_e src[j, e] δ(edge_index_target[e], i)
 
-        let z = session.constant_from(Tensor::zeros(DType::F64, vec![num_k * 16, num_i])?)?;
+        let z = session.constant_from(Tensor::zeros(
+            DType::F64,
+            vec![num_k * 16, embedding.num_i],
+        )?)?;
 
         let message = session.scatter(
             &z,
@@ -1672,41 +1638,41 @@ fn calculate_interaction(
             &message,
             SliceConfig {
                 starts: vec![0, 0],
-                limits: vec![num_k, num_i],
+                limits: vec![num_k, embedding.num_i],
                 strides: vec![1, 1],
             },
         )?;
-        let a0 = session.reshape(&a0, [1, num_k, num_i])?;
+        let a0 = session.reshape(&a0, [1, num_k, embedding.num_i])?;
 
         let a1 = session.slice(
             &message,
             SliceConfig {
                 starts: vec![num_k, 0],
-                limits: vec![num_k * 4, num_i],
+                limits: vec![num_k * 4, embedding.num_i],
                 strides: vec![1, 1],
             },
         )?;
-        let a1 = session.reshape(&a1, [3, num_k, num_i])?;
+        let a1 = session.reshape(&a1, [3, num_k, embedding.num_i])?;
 
         let a2 = session.slice(
             &message,
             SliceConfig {
                 starts: vec![num_k * 4, 0],
-                limits: vec![num_k * 9, num_i],
+                limits: vec![num_k * 9, embedding.num_i],
                 strides: vec![1, 1],
             },
         )?;
-        let a2 = session.reshape(&a2, [5, num_k, num_i])?;
+        let a2 = session.reshape(&a2, [5, num_k, embedding.num_i])?;
 
         let a3 = session.slice(
             &message,
             SliceConfig {
                 starts: vec![num_k * 9, 0],
-                limits: vec![num_k * 16, num_i],
+                limits: vec![num_k * 16, embedding.num_i],
                 strides: vec![1, 1],
             },
         )?;
-        let a3 = session.reshape(&a3, [7, num_k, num_i])?;
+        let a3 = session.reshape(&a3, [7, num_k, embedding.num_i])?;
 
         // ~+~+~+~
 
