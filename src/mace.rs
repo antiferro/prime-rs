@@ -1680,8 +1680,7 @@ mod test {
 
     // Verify the evaluation results of my engine with that of mace-torch, the reference
     // implementation.
-    #[test]
-    fn test() {
+    fn test_mp(name: &str) {
         let path = Path::new("oracle");
         if !path.try_exists().unwrap() {
             // If directory `oracle` doesn’t exist, don’t run the test.
@@ -1689,8 +1688,9 @@ mod test {
             return;
         }
 
-        let mut tensors = load_safetensors_permuted(&path.join("mp-small.safetensors")).unwrap();
-        let mut molecules = read_xyz_file(&path.join("mp-small.xyz")).unwrap();
+        let mut tensors =
+            load_safetensors_permuted(&path.join(format!("mp-{name}.safetensors"))).unwrap();
+        let mut molecules = read_xyz_file(&path.join(format!("mp-{name}.xyz"))).unwrap();
 
         let runtime = EagerRuntime::new().unwrap();
         let model = Model::new(&mut tensors, &runtime).unwrap();
@@ -1722,5 +1722,15 @@ mod test {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_mp_small() {
+        test_mp("small");
+    }
+
+    #[test]
+    fn test_mp_medium() {
+        test_mp("medium");
     }
 }

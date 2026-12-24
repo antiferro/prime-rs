@@ -36,6 +36,9 @@ def _main() -> None:
 
     model = calc.models[0]
     tensors = dict(model.named_parameters()) | dict(model.named_buffers())
+    tensors = {
+        key: tensor for (key, tensor) in tensors.items() if tensor.is_contiguous()
+    }
     save_file(tensors, args.output)
 
     print(f"Model converted successfully and saved to {args.output}.")

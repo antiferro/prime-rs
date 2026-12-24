@@ -18,22 +18,31 @@ from ase.io import write
 from mace.calculators import mace_mp
 from safetensors.torch import save_file
 
+_path = Path("oracle")
+
 
 def _main() -> None:
-    path = Path("oracle")
-    path.mkdir(exist_ok=True)
+    _path.mkdir(exist_ok=True)
 
-    calc = mace_mp(model="small", default_dtype="float64")
+    _generate_oracle_mp("small")
+    _generate_oracle_mp("medium")
+
+
+def _generate_oracle_mp(name: str) -> None:
+    calc = mace_mp(model=name, default_dtype="float64")
 
     model = calc.models[0]
     tensors = dict(model.named_parameters()) | dict(model.named_buffers())
-    save_file(tensors, path.joinpath("mp-small.safetensors"))
+    tensors = {
+        key: tensor for (key, tensor) in tensors.items() if tensor.is_contiguous()
+    }
+    save_file(tensors, _path.joinpath(f"mp-{name}.safetensors"))
 
     images = list(g2)
     for atoms in images:
         atoms.calc = deepcopy(calc)
         atoms.get_total_energy()
-    write(path.joinpath("mp-small.xyz"), images=images, format="extxyz")
+    write(_path.joinpath(f"mp-{name}.xyz"), images=images, format="extxyz")
 
 
 if __name__ == "__main__":
