@@ -3,6 +3,7 @@ use std::error::Error;
 use std::iter::zip;
 use std::sync::Arc;
 
+use antiferro_pretty::Pretty;
 use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EagerEinsumOps;
@@ -623,13 +624,36 @@ fn evaluate(
         // The second term of the RHS of Eq. (12) in the paper
         let e_sc = calculate_sc(&e_node_feats, layer, model, engine, runtime, &embedding)?;
 
+        /*
+        e_sc
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .print()
+            .unwrap();
+        */
+        // TODO (medium) -> zero-filling
+        //
+        // In mace-torch, the shape of e_sc is
+        // - [num_i, num_k]     (colmaj) dense tensor                                      for MACE-MP-0a small model
+        // - [num_i, num_k * 4] (colmaj) tensor with [:, 0:num_k] dense and the rest zeros for MACE-MP-0a medium model
+        // - [num_i, num_k * 9] (colmaj) tensor with [:, 0:num_k] dense and the rest zeros for MACE-MP-0a large model
+        //
+        // Perhaps this is the capital L and M indices.
+        // In general, [num_i, num_k * num_a], num_a = 1^2, 2^2, 3^2
+
         let e_node_feats_ =
             calculate_interaction(&e_node_feats, engine, &embedding, layer, runtime, model)?; // A in the paper
 
-        // node_feats.print()?; // [16, 128, num_i]
-        // sc.print()?; // [128, num_i]
-        //
+        e_node_feats_
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .print()
+            .unwrap();
+        // OK (medium)
 
+        // Error happens inside this (medium)
         e_node_feats = calculate_product(
             &e_node_feats_,
             engine,
@@ -1212,8 +1236,27 @@ fn calculate_product(
 
         // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
 
+        /*
+        e_node_feats
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .print()
+            .unwrap();
+        layer
+            .product_linear_weight
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .print()
+            .unwrap();
+        e_sc.tensor_read().as_tensor().unwrap().print().unwrap();
+        */
+
         let weight = &layer.product_linear_weight; // [num_k*num_k]
+        println!("A");
         let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
+        println!("A");
         let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
 
         // The first term of the right hand side of Eq. (12) in the paper
@@ -1259,6 +1302,15 @@ fn calculate_sc(
             },
         )?; // [num_k, num_i, num_k]
 
+        /*
+        e_node_feats
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .print()
+            .unwrap();
+        */
+
         session.einsum(&[e_node_feats, weight], "ki,Kik->Ki") // [num_k, num_i]
     })
 }
@@ -1277,7 +1329,9 @@ fn calculate_interaction(
         // which is defined in mace/modules/blocks.py.
 
         let weight = &layer.linear_up_weight; // [num_k*num_k]
+        println!("B");
         let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
+        println!("B");
         let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_i]
 
         let e_node_feats = session.einsum(&[weight, e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
@@ -1581,7 +1635,9 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
+        println!("C");
         let b0 = session.reshape(&b0, [model.num_k, model.num_k])?;
+        println!("C");
 
         let b1 = session.slice(
             &layer.interaction_linear_weight,
@@ -1591,7 +1647,9 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
+        println!("D");
         let b1 = session.reshape(&b1, [model.num_k, model.num_k])?;
+        println!("D");
 
         let b2 = session.slice(
             &layer.interaction_linear_weight,
@@ -1601,7 +1659,9 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
+        println!("E");
         let b2 = session.reshape(&b2, [model.num_k, model.num_k])?;
+        println!("E");
 
         let b3 = session.slice(
             &layer.interaction_linear_weight,
@@ -1611,7 +1671,9 @@ fn calculate_interaction(
                 strides: vec![1],
             },
         )?;
+        println!("F");
         let b3 = session.reshape(&b3, [model.num_k, model.num_k])?;
+        println!("F");
 
         // =-=-=-=-=-=-=
 
