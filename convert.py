@@ -35,6 +35,49 @@ def _main() -> None:
         calc = mace_mp(model=args.model, default_dtype="float64")
 
     model = calc.models[0]
+
+    print("parameters")
+    for name, tensor in sorted(model.named_parameters()):
+        zero_count = sum(a == 0 for a in tensor.flatten())
+        try:
+            zero_prop = zero_count / tensor.numel()
+        except ZeroDivisionError:
+            zero_prop = float("nan")
+        print(f"{name:64}{tensor.shape!r:32}{tensor.is_contiguous()!r:8}{zero_count:8} {zero_prop:.3}")
+
+    print("buffers")
+    for name, tensor in sorted(model.named_buffers()):
+        zero_count = sum(a == 0 for a in tensor.flatten())
+        try:
+            zero_prop = zero_count / tensor.numel()
+        except ZeroDivisionError:
+            zero_prop = float("nan")
+        print(f"{name:64}{tensor.shape!r:32}{tensor.is_contiguous()!r:8}{zero_count:8} {zero_prop:.3}")
+
+    '''
+    tensor = dict(model.named_buffers())["products.0.symmetric_contractions.contractions.0.U_matrix_3"]
+    for i in range(16):
+        for j in range(16):
+            for k in range(16):
+                print(
+                    f"{i:2} {j:2} {k:2} "+ "".join(
+                        "\x1b[7m \x1b[27m" if tensor[i, j, k, l] else " " for l in range(23)
+                    )
+                )
+                # Highly sparse!
+    '''
+
+    '''
+    tensor = dict(model.named_buffers())["products.0.symmetric_contractions.contractions.0.U_matrix_2"]
+    for i in range(16):
+        for j in range(16):
+            print(
+                f"{i:2} {j:2} "+ "".join(
+                    "\x1b[7m \x1b[27m" if tensor[i, j, k] else " " for k in range(4)
+                )
+            )
+    '''
+
     tensors = dict(model.named_parameters()) | dict(model.named_buffers())
     tensors = {
         key: tensor for (key, tensor) in tensors.items() if tensor.is_contiguous()
