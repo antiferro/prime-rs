@@ -155,6 +155,7 @@ pub struct Model {
     pub shift: EagerTensor,
 
     pub num_z: usize, // N_elements in the paper
+    pub num_k: usize, // N_channels in the paper
 }
 impl Model {
     pub fn new(
@@ -218,6 +219,12 @@ impl Model {
             .first()
             .ok_or("failed to obtain num_z")?;
 
+        let readouts_0_linear_weight = get_tensor(tensors, "readouts.0.linear.weight")?;
+        let num_k = *readouts_0_linear_weight
+            .shape()
+            .first()
+            .ok_or("failed to obtain num_k")?;
+
         Ok(Self {
             r_max: *get_tensor(tensors, "r_max")?.get(&[])?,
             p: *get_tensor(tensors, "radial_embedding.cutoff_fn.p")?.get(&[])?,
@@ -228,8 +235,7 @@ impl Model {
             node_embedding_linear_weight: runtime
                 .constant_from(get_tensor(tensors, "node_embedding.linear.weight")?)?,
             layers,
-            readouts_0_linear_weight: runtime
-                .constant_from(get_tensor(tensors, "readouts.0.linear.weight")?)?,
+            readouts_0_linear_weight: runtime.constant_from(readouts_0_linear_weight)?,
             readouts_1_linear_1_weight: runtime
                 .constant_from(get_tensor(tensors, "readouts.1.linear_1.weight")?)?,
             readouts_1_linear_2_weight: runtime
@@ -238,6 +244,7 @@ impl Model {
             shift: runtime.constant_from(get_tensor(tensors, "scale_shift.shift")?)?,
 
             num_z,
+            num_k,
         })
     }
 }

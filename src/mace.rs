@@ -3,7 +3,7 @@ use std::error::Error;
 use std::iter::zip;
 use std::sync::Arc;
 
-use tenferro_ad::{self, EagerRuntime, EagerTensor};
+use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EagerEinsumOps;
 use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
@@ -128,6 +128,71 @@ fn get_to_z(
     Ok(runtime.constant_from(tensor)?)
 }
 
+fn get_edge_index(
+    positions: &EagerTensor,
+    num_i: usize,
+    runtime: &Arc<EagerRuntime>,
+    model: &Model,
+    engine: &mut CpuEngine,
+) -> Result<(EagerTensor, EagerTensor, usize), Box<dyn Error>> {
+    let (num_e, edge_index_origin, edge_index_target) = {
+        let mut edge_index_origin_colmaj = Vec::new();
+        let mut edge_index_target_colmaj = Vec::new();
+        let mut num_e = 0;
+
+        let positions = positions.tensor_read().as_tensor().unwrap();
+
+        for index1 in 0..num_i {
+            for index2 in 0..num_i {
+                if index1 == index2 {
+                    continue;
+                };
+
+                let position1 = positions.slice(
+                    SliceConfig {
+                        starts: vec![0, index1],
+                        limits: vec![3, index1 + 1],
+                        strides: vec![1, 1],
+                    },
+                    engine,
+                )?;
+                let position2 = positions.slice(
+                    SliceConfig {
+                        starts: vec![0, index2],
+                        limits: vec![3, index2 + 1],
+                        strides: vec![1, 1],
+                    },
+                    engine,
+                )?;
+
+                let r_vec = position2.sub(&position1, engine)?;
+                let r = r_vec.reduce_sum_squares(None, engine)?;
+                let r = r.sqrt(engine)?;
+                let r: f64 = *r.get(&[])?;
+
+                if r > model.r_max {
+                    continue;
+                }
+
+                edge_index_origin_colmaj.push(index1 as i32);
+                edge_index_target_colmaj.push(index2 as i32);
+                num_e += 1;
+            }
+        }
+
+        (
+            num_e,
+            Tensor::from_vec_col_major(vec![num_e], edge_index_origin_colmaj)?,
+            Tensor::from_vec_col_major(vec![num_e], edge_index_target_colmaj)?,
+        )
+    };
+    // num_e: N_edges in the paper
+    let edge_index_origin = runtime.constant_from(edge_index_origin.duplicate()?)?;
+    let edge_index_target = runtime.constant_from(edge_index_target.duplicate()?)?;
+
+    Ok((edge_index_origin, edge_index_target, num_e))
+}
+
 fn evaluate(
     molecule: &mut Molecule,
     runtime: &Arc<EagerRuntime>,
@@ -155,15 +220,12 @@ fn evaluate(
     // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
     // (actually a colvec becomes a rowvec in PyTorch).
 
-    // model.atomic_energies.tensor_read().as_tensor().unwrap().print()?;
-
-    // model.atomic_energies [num_k]
-    // e_node_e0 [num_i]
-    //
     // e_node_e0[i] = model.atomic_energies[to_z[i]]
     let e_node_e0 = runtime.with_eager_session(engine, |session| {
+        let atomic_energies = &model.atomic_energies; // [num_z]
+
         session.gather(
-            &model.atomic_energies,
+            atomic_energies,
             &to_z,
             GatherConfig {
                 offset_dims: vec![],
@@ -172,19 +234,14 @@ fn evaluate(
                 index_vector_dim: 1,
                 slice_sizes: vec![1],
             },
-        )
-    })?; // [num_i]
+        ) // [num_i]
+    })?;
 
     // ---- Port `e0` ----
 
     // `scatter_sum` is defined in `mace/tools/scatter`.
 
-    // let e0 = [&node_e0].einsum("i->", engine)?; // []
-    let e_e0 = runtime.with_eager_session(engine, |s| s.einsum(&[&e_node_e0], "i->"))?; // [] // It can be rewritten with reduce sum
-    //let e_e0 = runtime.constant_from(e0)?;
-
-    // TODO: At least for the config I'm testing (CH3OCOOCH3), e0 is just a sum of
-    // node_e0. I'm not sure at this point it holds for any cases.
+    let e_e0 = runtime.with_eager_session(engine, |s| s.einsum(&[&e_node_e0], "i->"))?; // []
 
     // ---- Port `node_feats = self.node_embeddig(data["node_attrs"])` ----
 
@@ -215,22 +272,6 @@ fn evaluate(
     // 5. Repeat until I understand and port into my rust code what e3nn does.
 
     // The tensor calculation of `Linear` seems to be "compiled" (graphed) by _codegen_linear.
-
-    // mace-mp-0a-small.model has the following tensors i found related to `node_embedding`.
-    // - node_embedding.linear.output_mask
-    // - node_embedding.linear.bias
-    // - node_embedding.linear.weight
-
-    /*
-    model["node_embedding.linear.output_mask"].print()?; // F64 [128] with all values being 1.0
-    println!(
-        "{:?}",
-        model["node_embedding.linear.output_mask"].as_slice::<f64>()
-    );
-
-    model["node_embedding.linear.bias"].print()?; // F64 [0]
-    model["node_embedding.linear.weight"].print()?; // F64 [11392] // Note, 11392 = 128 * 89 = 128 * num_model_atoms
-    */
 
     // ==== 2026-11-28 ====
 
@@ -294,22 +335,13 @@ fn evaluate(
     //   getitem_7 = reshape_1[:, 4:9]
     //   ```
     //   (2026-12-09)
-    //
-    // Now I know how to calculate it but I still don't understand why these operations
-    // are for E(3) equivalent version of x -> Wx+b.
-    // I need to study the theory ...
-    //
-    // It takes time to reach here but it's really rewarding to do these all by hand. I love coding.
 
     // ==== 2026-11-29 ====
-
-    // let num_k = model.node_embedding_linear_weight.shape()[0] / model.num_z;
-    let num_k = 128; // TODO: Do not hardcode
 
     // e_node_feats[k, i] = weight[k, to_z[i]]
     let mut e_node_feats = runtime.with_eager_session(engine, |session| {
         let weight = &model.node_embedding_linear_weight; // [num_k*num_z]
-        let weight = &session.reshape(weight, [num_k, model.num_z])?; // [num_k, num_z]
+        let weight = &session.reshape(weight, [model.num_k, model.num_z])?; // [num_k, num_z]
         let weight = &session.scale_real(weight, 1.0 / (model.num_z as f64).sqrt())?; // [num_k, num_z]
 
         session.gather(
@@ -320,7 +352,7 @@ fn evaluate(
                 collapsed_slice_dims: vec![1],
                 start_index_map: vec![1],
                 index_vector_dim: 1,
-                slice_sizes: vec![num_k, 1],
+                slice_sizes: vec![model.num_k, 1],
             },
         )
     })?; // [num_k, num_i]
@@ -345,56 +377,23 @@ fn evaluate(
     // Solution... Manually sort the atoms in the .xyz file I'm testing (ch3ocooch3)
     // so that the order of j is ascending.
     // The result forces and energy should not change.
-
-    // TODO: some xyz files have pbc (periodic boundary condition)
-
+    //
+    // TODO: xyz files have pbc (periodic boundary condition)
+    //
     // In reference implementation (mace-torch),
     // `edge_index` doesn't carry `position`'s grad graph,
     // while `lengths` and `vectors` do.
-    let (num_e, edge_index_origin, edge_index_target) = {
-        let mut edge_index_origin_colmaj = Vec::new();
-        let mut edge_index_target_colmaj = Vec::new();
-        let mut num_e = 0;
+    //
+    // TODO: The code below that obtain `e_vectors` and `lengths`
+    // could be folded inside `get_edge_index`.
+    let (edge_index_origin, edge_index_target, num_e) =
+        get_edge_index(&positions, num_i, runtime, model, engine)?;
 
-        /*
-        for (index1, atom1) in molecule.atoms.iter().enumerate() {
-            for (index2, atom2) in molecule.atoms.iter().enumerate() {
-        */
-        let Property::Real(pos) = molecule.get_property("pos").unwrap().clone() else {
-            panic!()
-        };
-        for index1 in 0..num_i {
-            for index2 in 0..num_i {
-                if index1 == index2 {
-                    continue;
-                };
+    // I just noticed tenferro becomes v0.17!
+    // around 2h ago!
+    // tenferro-einsum moves out to tenferro-sci-rs
 
-                let delta_x = pos[3 * index1] - pos[3 * index2];
-                let delta_y = pos[3 * index1 + 1] - pos[3 * index2 + 1];
-                let delta_z = pos[3 * index1 + 2] - pos[3 * index2 + 2];
-
-                let length = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
-                // This `length` is not used to construct the `lengths` tensor which should carry grad graph.
-
-                if length > model.r_max {
-                    continue;
-                }
-
-                edge_index_origin_colmaj.push(index1 as i32);
-                edge_index_target_colmaj.push(index2 as i32);
-                num_e += 1;
-            }
-        }
-
-        (
-            num_e,
-            Tensor::from_vec_col_major(vec![num_e], edge_index_origin_colmaj)?,
-            Tensor::from_vec_col_major(vec![num_e], edge_index_target_colmaj)?,
-        )
-    };
-    // num_e: N_edges in the paper
-    let e_edge_index_origin = runtime.constant_from(edge_index_origin.duplicate()?)?;
-    let e_edge_index_target = runtime.constant_from(edge_index_target.duplicate()?)?;
+    let num_k = model.num_k; // TODO: Do not hardcode
 
     // What I've called "edge_index_origin" and "target" are called "sender" and "receiver" in mace-torch source code respectively.
     let e_vectors = runtime.with_eager_session(engine, |s| {
@@ -406,7 +405,7 @@ fn evaluate(
         // gather again
         let e_position_origin = s.gather(
             &positions,
-            &e_edge_index_origin,
+            &edge_index_origin,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -418,7 +417,7 @@ fn evaluate(
 
         let e_position_target = s.gather(
             &positions,
-            &e_edge_index_target,
+            &edge_index_target,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -726,8 +725,8 @@ fn evaluate(
             num_i,
             layer,
             num_k,
-            &e_edge_index_origin,
-            &e_edge_index_target,
+            &edge_index_origin,
+            &edge_index_target,
             runtime,
         )?; // A in the paper
 
@@ -1371,8 +1370,8 @@ fn calculate_interaction(
     num_i: usize,
     layer: &Layer,
     num_k: usize,
-    e_edge_index_origin: &EagerTensor,
-    e_edge_index_target: &EagerTensor,
+    edge_index_origin: &EagerTensor,
+    edge_index_target: &EagerTensor,
     runtime: &Arc<EagerRuntime>,
 ) -> tenferro_ad::Result<EagerTensor> {
     runtime.with_eager_session(engine, |session| {
@@ -1488,7 +1487,7 @@ fn calculate_interaction(
         let x = session.gather(
             // node_feats: 'operand' in the XLA documentation
             &e_node_feats,
-            e_edge_index_origin, // 'start_indices'
+            edge_index_origin, // 'start_indices'
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -1646,7 +1645,7 @@ fn calculate_interaction(
 
         let message = session.scatter(
             &z,
-            e_edge_index_target,
+            edge_index_target,
             &e_mji,
             ScatterConfig {
                 update_window_dims: vec![0],
