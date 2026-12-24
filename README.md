@@ -5,9 +5,10 @@ I built a [MACE](https://github.com/ACEsuit/mace) inference engine from scratch.
 It’s built on [tenferro](https://github.com/tensor4all/tenferro-rs), a Rust-native tensor library.
 
 > [!NOTE]
-> I’m still actively working on this project.
+> I made this project just for educational puropose.
+> I’m still actively working on it.
 > It has rough edges and _a lot_ of missing features.
-> **I don’t recommend using this project for an actual molecular study!**
+> **I don’t recommend using this project for an actual material study!**
 
 ## Quickstart
 
@@ -28,15 +29,6 @@ cargo build --release
 
 We’ll download the [MACE-MP-0a small](https://github.com/ACEsuit/mace-foundations) model.
 
-```sh
-curl --output model.model --location https://github.com/ACEsuit/mace-foundations/releases/download/mace_mp_0/2023-12-10-mace-128-L0_energy_epoch-249.model
-```
-
-### Step 4: Convert the model to a Safetensors file
-
-The `.model` model is a Python Pickle checkpoint.
-We’ll convert it to a `.safetensors` model with Python, so that the Rust engine can load it.
-
 First, we’ll set up a Python virtual environment.
 Please use Python <3.15, otherwise `h5py` fails to build at least on my environment.
 Although the code snippets below use Python’s built-in `venv`, `uv` or other package managers for Python might work too.
@@ -46,13 +38,13 @@ python3.14 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-Then, convert the model.
+Then, run the script.
 
 ```sh
-.venv/bin/python converter.py model.model model.safetensors
+.venv/bin/python convert.py small model.safetensors
 ```
 
-### Step 5: Run
+### Step 4: Run
 
 Let’s evaluate the molecular energy and forces for each atom of a water molecule.
 
