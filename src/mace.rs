@@ -12,37 +12,19 @@ use tenferro_tensor::DType;
 use crate::model::{Layer, Model};
 use crate::xyz::{Molecule, Property};
 
-// These magic numbers are obtained by putting `self._compiled_main.code` in e3nn's source code
-// with mace-mp-0a-small.model as the model.
-// I couldn't find a scalar Tensor with this value inside .safetensors.
-// I'm not sure what it is... TODO
+// A Monte-Carlo approximate value of the second moment of silu(z) for random variable z which is
+// sampled from the normal distribution.
 //
-// Update 2026-12-23: See e3nn/e3nn/o3/_tensor_product/_codegen.py.
-// I see `torch.einsum(...) / sqrt(mul_ir_out.ir.dim)` etc.
-// const MAGIC_9369: 9.369_146_112_448_268e-3; // 1/(9.369...)^2 = 11392 = 128 * 89
-// const MAGIC_8838: 8.838_834_764_831_845e-2; // It's 1/sqrt(128) !
-// const MAGIC_1059: 1.059_997_880_006_36e-1; // It's 1/sqrt(89) !
-// const MAGIC_2500: 2.5e-1; // So It's probably meant to 1/sqrt(16)
-
-// I obtained it by modifying the Python o3nn code
-// 1. Go to e3nn/e3nn/math/_normalize_activation.py
-// 2. Add this line in `normalize2mom.forward`:
-//        print(f"\x1b[92m{self.cst=}\x1b[39m")
-// 3. Then go to the mace-torch repo (local copy), run `pip install --force-reinstall "e3nn @ path/to/e3nn-0.4.4"`
-// 4. run mace_eval_configs
-// 5. Now I obtain the number.
-// Again I couldn't find the number in the converted .model file (.safetensors file)
+// Refer to: https://github.com/e3nn/e3nn/blob/main/e3nn/math/_normalize_activation.py
 //
-// 2026-12-23
-// < e3nn/e3nn/math/_normalize_activation.py >
-// `cst` is the result of `moment` with `f` (which is in my case `silu` x/(1 + e^-x)).
-// According to the docstring of `moment`, it
-// "compute[s] n th moment for z normal".
-// And inside the code it calculates the
-// mean of a million random number sampled from `f`.
-// Something monte-carloish calculation is going on to yield this value.
-// Can I get this MAGIC_1679 value analytically instead? TODO
-const MAGIC_1679: f64 = 1.679_176_792_398_941_8;
+// ```py
+// import torch
+// from torch.nn.functional import silu
+// generator = torch.Generator().manual_seed(0)
+// z = torch.randn(1_000_000, generator=generator, dtype=torch.float64)
+// silu(z).pow(2).mean().pow(-0.5).item()
+// ```
+const SILU_NORMALIZATION: f64 = 1.679_176_792_398_941_8;
 
 pub fn run(
     molecules: &mut [Molecule],
@@ -781,7 +763,7 @@ fn evaluate(
             // `act` is `normalize2mom` at least for the setup I'm testing
             // read comment after "==== 2026-12-04 ===="
 
-            let x = a.silu(engine)?.scale_real(MAGIC_1679, engine)?;
+            let x = a.silu(engine)?.scale_real(SILU_NORMALIZATION, engine)?;
             // ok
 
             x
@@ -890,7 +872,7 @@ fn evaluate(
             // read comment after "==== 2026-12-04 ===="
 
             let x = s.silu(&a)?;
-            let x = s.scale_real(&x, MAGIC_1679)?;
+            let x = s.scale_real(&x, SILU_NORMALIZATION)?;
             // ok
 
             x
@@ -1347,13 +1329,13 @@ fn calculate_interaction(
         // R in the paper
         let x = session.einsum(&[&e_w0, &embedding.edge_feats], "wn,ne->we")?;
         let x = session.silu(&x)?;
-        let x = session.scale_real(&x, MAGIC_1679)?;
+        let x = session.scale_real(&x, SILU_NORMALIZATION)?;
         let x = session.einsum(&[&e_w1, &x], "Ww,we->We")?;
         let x = session.silu(&x)?;
-        let x = session.scale_real(&x, MAGIC_1679)?;
+        let x = session.scale_real(&x, SILU_NORMALIZATION)?;
         let x = session.einsum(&[&e_w2, &x], "Ww,we->We")?;
         let x = session.silu(&x)?;
-        let x = session.scale_real(&x, MAGIC_1679)?;
+        let x = session.scale_real(&x, SILU_NORMALIZATION)?;
         let e_tp_weights = session.einsum(&[&e_w3, &x], "αw,we->αe")?; // [num_k * 4, num_e]; R in the paper
 
         // ---- Port `mji` ----
