@@ -36,6 +36,7 @@ def _main() -> None:
 
     model = calc.models[0]
 
+    '''
     print("parameters")
     for name, tensor in sorted(model.named_parameters()):
         zero_count = sum(a == 0 for a in tensor.flatten())
@@ -70,6 +71,7 @@ def _main() -> None:
         - set(dict(small_model.named_buffers()).keys())
     ):
         print(name)
+    '''
 
     '''
     tensor = dict(model.named_buffers())["products.0.symmetric_contractions.contractions.0.U_matrix_3"]

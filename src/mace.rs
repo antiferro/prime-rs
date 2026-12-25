@@ -656,7 +656,6 @@ fn evaluate(
             .print()
             .unwrap();
         */
-        // OK (medium)
 
         println!("C");
         e_node_feats = calculate_product(
@@ -1648,6 +1647,9 @@ fn calculate_interaction(
         let x = session.silu(&x)?;
         let x = session.scale_real(&x, SILU_NORMALIZATION)?;
         let e_tp_weights = session.einsum(&[&e_w3, &x], "αw,we->αe")?; // [num_k * 4, num_e]; R in the paper
+        // 2nd layer OK (medium)
+
+        // e_tp_weights.tensor_read().as_tensor().unwrap().print().unwrap();
 
         // ---- Port `mji` ----
 
@@ -1773,6 +1775,7 @@ fn calculate_interaction(
         let c3 = session.reshape(&c3, [model.num_k * 7, embedding.num_e])?;
 
         let e_mji = session.concatenate(&[&c0, &c1, &c2, &c3], 0)?; // [num_k * 16, num_e]
+        // 2nd layer OK (medium)
 
         // ==== 2026-11-11 ====
 
