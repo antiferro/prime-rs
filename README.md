@@ -54,6 +54,10 @@ cargo run --release -- model.safetensors water.xyz output.xyz
 
 ## Development
 
+The engine is currently targeted specifically for MACE-MP-0a small model.
+The engine currently cannot handle periodic boundary condition.
+The engine currently can evaluate only total energy and force vectors. Other physical properties such as stress are not supported.
+
 This is a hobby project of mine I started from scratch.
 
 - 2026-11-04: I started working on this project.

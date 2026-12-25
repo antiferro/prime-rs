@@ -622,7 +622,6 @@ fn evaluate(
 
     for layer in model.layers.iter() {
         // The second term of the RHS of Eq. (12) in the paper
-        println!("A");
         let e_sc = calculate_sc(&e_node_feats, layer, model, engine, runtime, &embedding)?;
         // 2nd layer OK (medium)
 
@@ -644,7 +643,6 @@ fn evaluate(
         // Perhaps this is the capital L and M indices.
         // In general, [num_i, num_k * num_a], num_a = 1^2, 2^2, 3^2
 
-        println!("B");
         let e_node_feats_ =
             calculate_interaction(&e_node_feats, engine, &embedding, layer, runtime, model)?; // A in the paper
 
@@ -657,7 +655,6 @@ fn evaluate(
             .unwrap();
         */
 
-        println!("C");
         e_node_feats = calculate_product(
             &e_node_feats_,
             engine,
@@ -1821,7 +1818,8 @@ fn calculate_interaction(
             let c1 = &session.einsum(&[a1, h_tilde_1], "ad,abd->bd")?;
             let c1 = &session.einsum(&[c1, b1], "ac,ac->ac")?;
 
-            c1.tensor_read().as_tensor().unwrap().print().unwrap();
+            let c2 = &session.einsum(&[h_tilde_0, b2, a1], "mke,ke,Me->Mke")?;
+            c2.tensor_read().as_tensor().unwrap().print().unwrap();
 
             // let aaa = session.scale_real(&h_tilde_0, 1.0)?;
             // aaa.tensor_read().as_tensor().unwrap().print().unwrap();
