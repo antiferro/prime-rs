@@ -1706,10 +1706,10 @@ fn calculate_interaction(
             let w3j_1_3_2 = &w3j_1_3_2.as_ref().unwrap(); // [5, 7, 3]
             let w3j_1_2_3 = &w3j_1_2_3.as_ref().unwrap(); // [7, 5, 3]
 
-            let w3j_1_2_1 = session.scale_real(w3j_1_2_1, (3.0f64).sqrt())?; // [3, 5, 3]
-            let w3j_1_1_2 = session.scale_real(w3j_1_1_2, (5.0f64).sqrt())?; // [5, 3, 3]
-            let w3j_1_3_2 = session.scale_real(w3j_1_3_2, (5.0f64).sqrt())?; // [5, 7, 3]
-            let w3j_1_2_3 = session.scale_real(w3j_1_2_3, (7.0f64).sqrt())?; // [7, 5, 3]
+            let w3j_1_2_1 = &session.scale_real(w3j_1_2_1, (3.0f64).sqrt())?; // [3, 5, 3]
+            let w3j_1_1_2 = &session.scale_real(w3j_1_1_2, (5.0f64).sqrt())?; // [5, 3, 3]
+            let w3j_1_3_2 = &session.scale_real(w3j_1_3_2, (5.0f64).sqrt())?; // [5, 7, 3]
+            let w3j_1_2_3 = &session.scale_real(w3j_1_2_3, (7.0f64).sqrt())?; // [7, 5, 3]
 
             macro_rules! slice {
                 ($starts:expr, $limits:expr) => {
@@ -1757,10 +1757,7 @@ fn calculate_interaction(
             )?; // [num_k, num_e]
             let b1 = &session.slice(
                 e_tp_weights,
-                slice!(
-                    vec![model.num_k, 0],
-                    vec![2 * model.num_k, embedding.num_e]
-                ),
+                slice!(vec![model.num_k, 0], vec![2 * model.num_k, embedding.num_e]),
             )?; // [num_k, num_e]
             let b2 = &session.slice(
                 e_tp_weights,
@@ -1838,8 +1835,42 @@ fn calculate_interaction(
 
             let c2 = &session.einsum(&[h_tilde_0_, b2_], "ac,bac->bac")?;
             let c2 = &session.einsum(&[c2, a1_], "cbd,acd->abd")?;
-            let c2 = &session.reshape(c2, &[3 * model.num_k, 6])?;
-            let aaa = session.scale_real(&c2, 1.0)?;
+            let c2 = &session.reshape(c2, &[3 * model.num_k, embedding.num_e])?;
+
+            let c3 = &session.einsum(&[a0, b3_], "bc,bac->ac")?;
+            let c3 = &session.einsum(&[c3, h_tilde_1], "bc,abc->abc")?;
+            let c3 = &session.reshape(c3, &[3 * model.num_k, embedding.num_e])?;
+
+            let c4_ = &session.einsum(&[a2_, h_tilde_1], "bde,ace->badce")?;
+            let c4 = &session.einsum(&[c4_, w3j_1_2_1], "abCDE,Fab->FCDE")?;
+            let c4 = &session.einsum(&[c4, b4_], "acbd,cbd->abd")?;
+            let c4 = &session.reshape(c4, &[3 * model.num_k, embedding.num_e])?;
+
+            let c5 = &session.einsum(&[h_tilde_0_, b5_], "ac,bac->bac")?;
+            let c5 = &session.einsum(&[c5, a2_], "cbd,acd->abd")?;
+            let c5 = &session.reshape(c5, &[5 * model.num_k, embedding.num_e])?;
+
+            let c6 = &session.einsum(&[h_tilde_1, b6_], "abd,cbd->cabd")?;
+            let c6_ = &session.einsum(&[a1_, w3j_1_1_2], "aBC,DaF->DFBC")?;
+            let c6 = &session.einsum(&[c6_, c6], "bade,dace->bce")?;
+            let c6 = &session.reshape(c6, &[5 * model.num_k, embedding.num_e])?;
+
+            let c7 = &session.einsum(&[h_tilde_1, b7_], "abd,cbd->cabd")?;
+            let c7_ = &session.einsum(&[a3_, w3j_1_3_2], "aBC,DaF->DFBC")?;
+            let c7 = &session.einsum(&[c7_, c7], "bade,dace->bce")?;
+            let c7 = &session.reshape(c7, &[5 * model.num_k, embedding.num_e])?;
+
+            let c8 = &session.einsum(&[h_tilde_0_, b8_], "ac,bac->bac")?;
+            let c8 = &session.einsum(&[c8, a3_], "cbd,acd->abd")?;
+            let c8 = &session.reshape(c8, &[7 * model.num_k, embedding.num_e])?;
+
+            let c9 = &session.einsum(&[c4_, w3j_1_2_3], "abCDE,Fab->FCDE")?;
+            let c9 = &session.einsum(&[c9, b9_], "acbd,cbd->abd")?;
+            let c9 = &session.reshape(c9, &[7 * model.num_k, embedding.num_e])?;
+
+            let cat = &session.concatenate(&[c0, c1, c2, c3, c4, c5, c6, c7, c8, c9], 0)?;
+
+            let aaa = session.scale_real(&cat, 1.0)?;
             aaa.tensor_read().as_tensor().unwrap().print().unwrap();
 
             panic!();
