@@ -7,7 +7,7 @@ use antiferro_pretty::Pretty;
 use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EagerEinsumOps;
-use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
+use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor, PadConfig};
 use tenferro_tensor::DType;
 
 use crate::model::{Layer, Model};
@@ -1364,13 +1364,15 @@ fn calculate_product(
         e_sc.tensor_read().as_tensor().unwrap().print().unwrap();
         */
 
-        let result = if e_node_feats.shape()[0] == model.num_k {
+        if e_node_feats.shape()[0] == model.num_k {
             let weight = &layer.product_linear_weight; // [num_k*num_k]
             let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
             let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
 
             // The first term of the right hand side of Eq. (12) in the paper
-            session.einsum(&[weight, &e_node_feats], "Kk,ki->Ki")? // [num_k, num_i]
+            let result = session.einsum(&[weight, &e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
+
+            session.add(&result, e_sc) // [num_k, num_i]
         } else if e_node_feats.shape()[0] == 4 * model.num_k {
             let weight = &layer.product_linear_weight; // [num_k*num_k*2]
 
@@ -1424,16 +1426,22 @@ fn calculate_product(
             let result2 = session.einsum(&[weight2, e_node_feats2], "Kk,mki->mKi")?; // [3, num_k, num_i]
             let result2 = session.reshape(&result2, [3 * model.num_k, embedding.num_i])?; // [3*num_k, num_i]
 
-            session.concatenate(&[&result1, &result2], 0)?
+            let result = session.concatenate(&[&result1, &result2], 0)?; // [num_k, num_i]
+            // OK (medium)
+
+            let e_sc = &session.pad(
+                e_sc,
+                PadConfig {
+                    edge_padding_low: vec![model.num_k as i64, 0],
+                    edge_padding_high: vec![3 * model.num_k as i64, embedding.num_i as i64],
+                    interior_padding: vec![0, 0],
+                },
+            )?; // [4*num_k, num_i]
+
+            session.add(&result, e_sc) // [num_k, num_i]
         } else {
             panic!();
-        };
-        // OK (medium)
-
-        result.tensor_read().as_tensor().unwrap().print().unwrap();
-
-        // Eq. (12) in the paper
-        session.add(&result, e_sc) // [num_k, num_i]
+        }
     })
 }
 
