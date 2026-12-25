@@ -1514,10 +1514,70 @@ fn calculate_interaction(
         // which is defined in mace/modules/blocks.py.
 
         let weight = &layer.linear_up_weight; // [num_k*num_k]
-        let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
-        let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_i]
 
-        let e_node_feats = session.einsum(&[weight, e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
+        let e_node_feats =
+            if weight.tensor_read().as_tensor().unwrap().shape()[0] == model.num_k * model.num_k {
+                let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
+                let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_i]
+
+                session.einsum(&[weight, e_node_feats], "Kk,ki->Ki")? // [num_k, num_i]
+            } else if weight.tensor_read().as_tensor().unwrap().shape()[0]
+                == 2 * model.num_k * model.num_k
+            {
+                let weight1 = &session.slice(
+                    weight,
+                    SliceConfig {
+                        starts: vec![0],
+                        limits: vec![model.num_k * model.num_k],
+                        strides: vec![1],
+                    },
+                )?; // [num_k*num_k]
+                let weight1 = &session.reshape(weight1, [model.num_k, model.num_k])?; // [num_k, num_k]
+                let weight1 = &session.scale_real(weight1, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
+
+                let weight2 = &session.slice(
+                    weight,
+                    SliceConfig {
+                        starts: vec![model.num_k * model.num_k],
+                        limits: vec![model.num_k * model.num_k * 2],
+                        strides: vec![1],
+                    },
+                )?; // [num_k*num_k]
+                let weight2 = &session.reshape(weight2, [model.num_k, model.num_k])?; // [num_k, num_k]
+                let weight2 = &session.scale_real(weight2, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
+
+                let e_node_feats1 = &session.slice(
+                    &e_node_feats,
+                    SliceConfig {
+                        starts: vec![0, 0],
+                        limits: vec![model.num_k, embedding.num_i],
+                        strides: vec![1, 1],
+                    },
+                )?;
+
+                let e_node_feats2 = &session.slice(
+                    &e_node_feats,
+                    SliceConfig {
+                        starts: vec![model.num_k, 0],
+                        limits: vec![4 * model.num_k, embedding.num_i],
+                        strides: vec![1, 1],
+                    },
+                )?;
+                let e_node_feats2 =
+                    &session.reshape(e_node_feats2, [3, model.num_k, embedding.num_i])?;
+
+                let result1 = session.einsum(&[weight1, e_node_feats1], "Kk,ki->Ki")?; // [num_k, num_i]
+
+                let result2 = session.einsum(&[weight2, e_node_feats2], "Kk,mki->mKi")?; // [3, num_k, num_i]
+                let result2 = session.reshape(&result2, [3 * model.num_k, embedding.num_i])?; // [3*num_k, num_i]
+
+                session.concatenate(&[&result1, &result2], 0)? // [4*num_k, num_i]
+            } else {
+                panic!();
+            };
+        // 2nd layer OK (medium)
+
+        // e_node_feats.tensor_read().as_tensor().unwrap().print().unwrap();
 
         // The sum over tilde-k in Eq. (8) in the paper
         // h_tilde in the notebook
