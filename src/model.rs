@@ -11,6 +11,17 @@ fn get_tensor(model: &mut HashMap<String, Tensor>, key: &str) -> Result<Tensor, 
         .ok_or(format!("{key} is missing from .safetensors"))?)
 }
 
+fn get_option_tensor(
+    model: &mut HashMap<String, Tensor>,
+    key: &str,
+    runtime: &Arc<EagerRuntime>,
+) -> Result<Option<EagerTensor>, Box<dyn Error>> {
+    Ok(match model.remove(key) {
+        None => None,
+        Some(tensor) => Some(runtime.constant_from(tensor)?),
+    })
+}
+
 pub struct Layer {
     // [16384*num_model_atoms (1458176)]
     pub skip_tp_weight: EagerTensor,
@@ -43,6 +54,13 @@ pub struct Layer {
 
     // ~weight
     pub symmetric_contractions_contractions_0_weights_1: EagerTensor,
+
+    pub symmetric_contractions_contractions_1_u_matrix_1: Option<EagerTensor>,
+    pub symmetric_contractions_contractions_1_u_matrix_2: Option<EagerTensor>,
+    pub symmetric_contractions_contractions_1_u_matrix_3: Option<EagerTensor>,
+    pub symmetric_contractions_contractions_1_weights_max: Option<EagerTensor>,
+    pub symmetric_contractions_contractions_1_weights_0: Option<EagerTensor>,
+    pub symmetric_contractions_contractions_1_weights_1: Option<EagerTensor>,
 
     pub product_linear_weight: EagerTensor,
 }
@@ -111,6 +129,36 @@ impl Layer {
                 tensors,
                 &format!("products.{i}.symmetric_contractions.contractions.0.weights.1"),
             )?)?,
+            symmetric_contractions_contractions_1_u_matrix_1: get_option_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.1.U_matrix_1"),
+                runtime,
+            )?,
+            symmetric_contractions_contractions_1_u_matrix_2: get_option_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.1.U_matrix_2"),
+                runtime,
+            )?,
+            symmetric_contractions_contractions_1_u_matrix_3: get_option_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.1.U_matrix_3"),
+                runtime,
+            )?,
+            symmetric_contractions_contractions_1_weights_max: get_option_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.1.weights_max"),
+                runtime,
+            )?,
+            symmetric_contractions_contractions_1_weights_0: get_option_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.1.weights.0"),
+                runtime,
+            )?,
+            symmetric_contractions_contractions_1_weights_1: get_option_tensor(
+                tensors,
+                &format!("products.{i}.symmetric_contractions.contractions.1.weights.1"),
+                runtime,
+            )?,
             product_linear_weight: runtime
                 .constant_from(get_tensor(tensors, &format!("products.{i}.linear.weight"))?)?,
         })

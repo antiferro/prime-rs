@@ -54,6 +54,23 @@ def _main() -> None:
             zero_prop = float("nan")
         print(f"{name:64}{tensor.shape!r:32}{tensor.is_contiguous()!r:8}{zero_count:8} {zero_prop:.3}")
 
+    small_calc = mace_mp(model="small", default_dtype="float64")
+    small_model = small_calc.models[0]
+
+    print("parameters diff")
+    for name in sorted(
+        set(dict(model.named_parameters()).keys())
+        - set(dict(small_model.named_parameters()).keys())
+    ):
+        print(name)
+
+    print("buffers diff")
+    for name in sorted(
+        set(dict(model.named_buffers()).keys())
+        - set(dict(small_model.named_buffers()).keys())
+    ):
+        print(name)
+
     '''
     tensor = dict(model.named_buffers())["products.0.symmetric_contractions.contractions.0.U_matrix_3"]
     for i in range(16):
