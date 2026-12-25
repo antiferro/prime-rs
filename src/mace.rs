@@ -672,148 +672,8 @@ fn evaluate(
         node_feats_list.push(e_node_feats.clone());
     }
 
-    /*
-    let result_ = e_result.tensor_read().as_tensor().unwrap();
-    println!("\x1b[90mSTART\x1b[39m");
-    for k in 0..num_k {
-        for i in 0..12 {
-            let a: f64 = *result.get(&[k, i])?;
-            let b: f64 = *result_.get(&[k, i])?;
-            /*
-            if (a - b).abs() <= 1e-9 {
-                print!("\x1b[32m+\x1b[39m");
-            } else {
-                print!("\x1b[31mX\x1b[39m");
-            }
-            */
-            // if (a - b).abs() >= 1e-9 {
-            if a != b {
-                println!("\x1b[31m{k}, {i}\x1b[39m");
-            }
-        }
-        // println!();
-    }
-    println!("\x1b[90mEND\x1b[39m");
-    exit(1);
-    */
-
-    // Almost there
-
-    // ==== 2026-12-16 ====
-
     // ---- The readout layer ----
     // Eq. (13) in the paper
-
-    /*
-    let node_es_list = {
-        let mut node_es_list = {
-            let mut node_es_list = Vec::new();
-            let x = Tensor::zeros(DType::F64, vec![num_i])?;
-            node_es_list.push(x);
-            node_es_list
-        };
-
-        let i = 0usize; // ~feat_idx
-
-        let c = &node_feats_list[i];
-
-        // let node_heads = Tensor::zeros(DType::F64, vec![num_config_atoms])?;
-        // It turns out `node_heads` is unused in the reference implementation.
-        // Perhaps it's required for the argument of `forward` because of
-        // class inheritance or something.
-
-        // `self.readouts` is an instance of `torch.nn.ModuleList`.
-        // It contains instances of `mace.modules.blocks.LinearReadoutBlock` for i=0
-        // and `[...].NonLinearReadoutBlock` for i=1`.
-        // Their `forward` method have `mace.modules.wrapper_ops.Linear` modules (again).
-        // It's a wrapper for `o3.linear`.
-        // print(self._compiled_main.code)
-
-        {
-            let x = &c; // [128, num_i] ~features
-
-            // .code returns tensors with shape-1 dimensions.
-            // I don't implement it here because it doesn't change the computation
-            // Read [*] below
-            let tensordot = [x, model.readouts_0_linear_weight].einsum("βα,β->α", engine)?; // [num_i]
-
-            let b = tensordot.scale_real(MAGIC_8838, engine)?; // [num_i]; E^(1) in the paper
-
-            /*
-            // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
-            let result = mul.reshape(&[1, num_config_atoms], engine)?;
-            */
-            // The reference implementation has `[num_atoms_arange, node_heads]` in mace.modules.models.
-            // That means, the tensor is reshaped back to a column vector
-            // (in mace-torch, it's actually row vector because pytorch is rowmaj).
-            // So I don't have to reshape to column vector here actually.
-
-            node_es_list.push(b);
-        }
-
-        // ----
-
-        let i = 1usize; // ~feat_idx
-
-        let c = &node_feats_list[i];
-
-        // NonLinearReadoutBlock
-        // linear_1 -> non_linearity -> linear_2
-        // linear_1 and linear_2 are (again) o3.Linear => print(self._compiled_main.code)
-
-        let a = {
-            let x = &c; // [128, num_i] ~features
-            let w = model
-                .readouts_1_linear_1_weight
-                .reshape(&[16, 128], engine)?; // ~reshape_3
-
-            let tensordot = [x, &w].einsum("βα,γβ->γα", engine)?; // [16, num_i]
-
-            let result = tensordot.scale_real(MAGIC_8838, engine)?; // [16, num_i]
-
-            // ok
-
-            result
-        };
-
-        // `self.non_linearity` is a result of `mace.tools.compile.simplify_if_compile` function.
-        // `mace.tools.compile.simplify_if_compile` was just a decorator.
-        // It decorates `e3nn.nn.Activation`, which is defined in e3nn/nn/_activation.
-        let x = {
-            // let features = &a;
-
-            // `features.narrow(dim, index, mul)` does nothing, at least
-            // for the setup I'm testing (CH3OCOOCH3 & mace-mp-0a-small)
-
-            // `act` is `normalize2mom` at least for the setup I'm testing
-            // read comment after "==== 2026-12-04 ===="
-
-            let x = a.silu(engine)?.scale_real(SILU_NORMALIZATION, engine)?;
-            // ok
-
-            x
-        };
-
-        // I don't implement the `hasattr(self, "num_heads")` condition at this point
-        // print(self._compiled_main.code) again
-        let b = {
-            let x = &x;
-
-            let tensordot =
-                [&x, &model.readouts_1_linear_2_weight].einsum("βα,β->α", engine)?;
-
-            let mul = tensordot.scale_real(MAGIC_2500, engine)?;
-
-            // ok
-
-            mul
-        }; // [num_i]; E^(2) (= E^(T)) in the paper
-
-        node_es_list.push(b);
-
-        node_es_list
-    };
-    */
 
     let mut node_es_list = {
         let mut node_es_list = Vec::new();
@@ -955,18 +815,12 @@ fn evaluate(
     })?;
 
     /*
-
     // ---- port node_inter_es ----
 
     // node_inter_es is a result of `self.scale_shift`.
     // `self.scale_shift` is an instance of `mace.modules.blocks.ScaleShiftBlock`.
 
     // effectively it's linear transformation
-    let node_inter_es = model
-        .scale
-        .mul(&node_inter_es, engine)?
-        .add(model.shift, engine)?;
-    // ok
     */
 
     let node_inter_es = runtime.with_eager_session(engine, |s| {
@@ -974,167 +828,32 @@ fn evaluate(
         s.add(&x, &model.shift)
     })?;
 
-    // ----
-
-    /*
-    let inter_e = node_inter_es.reduce_sum(None, engine)?; // []
-    println!("inter_e");
-    inter_e.print()?;
-    // ok
-    */
-
     let inter_e = runtime.with_eager_session(engine, |s| s.reduce_sum(&node_inter_es, None))?;
-    // OK!
-
-    /*
-    let total_energy = e0.add(&inter_e, engine)?; // []
-    println!("total_energy");
-    total_energy.print()?;
-    // ok
-    */
 
     let total_energy = runtime.with_eager_session(engine, |s| s.add(&e_e0, &inter_e))?;
 
-    /*
-    let node_energy = node_e0.add(&node_inter_es, engine)?; // [num_i]; E in the paper
-    println!("node_eneregy");
-    node_energy.print()?;
-    // ok
-    */
     let _node_energy = runtime.with_eager_session(engine, |s| s.add(&e_node_e0, &node_inter_es))?;
 
-    // Finally, energy is calculated again!
-
-    // ---- port get_outputs ----
-
-    // calculate forces for each atoms then
-    // probably I have to use differentiation
-    // It's defined on < mace.modules.utils >
-
-    // mace-torch is, in default, at least for the configuration I'm testing,
-    // only compute_force is True and other compute_* are False
-
-    // the function `compute_force` (don't confuse with `compute_force`, which is bool)
-    // uses torch.autograd.grad.
-    // perhaps I can use tenferro ad?
+    // F = −∂E/∂x
+    runtime.with_eager_session(engine, |session| session.backward(&total_energy))?;
+    let grad = embedding
+        .positions
+        .grad()?
+        .ok_or("failed to evaluate forces")?
+        .to_tensor(engine)?;
+    let forces = grad.neg(engine)?;
 
     {
-        runtime.with_eager_session(engine, |s| s.backward(&inter_e))?;
-
-        let grad = embedding.positions.grad(); // result
-
-        let grad = grad.unwrap(); // option
-
-        let grad = grad.unwrap(); // `GradientValue`
-
-        let forces = grad
-            .tensor_read()
-            .unwrap()
-            .as_tensor()
-            .unwrap()
-            .neg(engine)?;
-
-        /*
-        let mut species_out = Vec::new();
-        for atom in &molecule.atoms {
-            species_out.push(atom.element.clone());
-        }
-        */
-
-        /*
-        let mut pos_out = Vec::new();
-        for atom in &molecule.atoms {
-            pos_out.push(atom.x);
-            pos_out.push(atom.y);
-            pos_out.push(atom.z);
-        }
-        */
-
-        let energy_out: f64 = *total_energy.tensor_read().as_tensor().unwrap().get(&[])?;
-        let (_, forces_out) = forces.into_vec_col_major()?;
-
-        /*
-        let molecule = Molecule {
-            num_atoms: num_i,
-            key_value_pairs: vec![
-                (String::from("MACE_energy"), Value::Real(*energy_out)),
-                (String::from("pbc"), Value::String(String::from("F F F"))),
-            ],
-            properties: vec![
-                (String::from("species"), Property::String(species_out)),
-                (String::from("pos"), Property::Real(pos_out)),
-                (String::from("MACE_forces"), Property::Real(forces_out)),
-            ],
-        };
-        */
+        let value: f64 = *total_energy.into_value()?.get(&[])?;
         molecule
             .key_value_pairs
-            .push((String::from("MACE_energy"), format!("{:?}", energy_out)));
+            .push((String::from("MACE_energy"), format!("{:?}", value)));
+    }
+    {
+        let (_, colmaj) = forces.into_vec_col_major()?;
         molecule
             .properties
-            .push((String::from("MACE_forces"), Property::Real(forces_out)));
-
-        // Implementation done!!! :D
-
-        // This is the first time I use tenferro AD.
-        //
-        // https://docs.pytorch.org/docs/main/generated/torch.autograd.grad.html
-        // https://tensor4all.org/tenferro-rs/tutorials/eager-autodiff-pytorch-style.html
-
-        // ???
-        // Does `torch.autograd.grad` use
-        // all the tensor compute graph from the start
-        // of the calculation to calculate force???
-
-        // In a copy of source code of reference implementation (mace-torch)
-        // file mace/modules/utils.py, function `compute_forces`
-        // I inserted this and run it:
-        //
-        // ```
-        // from torchviz import make_dot
-        // make_dot(energy).render("out", format="png")
-        // ```
-        //
-        // It returned very long diagram.
-        // In mace-torch `energy` holds a backprop graph.
-
-        // Maybe I have to rewrite all the code with `tenferro_ad::EagerTensor`
-        //
-        // "variable" and "constant"
-
-        // Or maybe I have to use TracedTensor
-        // `(&x * &x)?` What is this?
-        //
-        // > Prefer using the `*` operator when it reads naturally
-        // > from `https://docs.rs/tenferro-runtime/latest/tenferro_runtime/traced/struct.TracedTensor.html#method.mul`
-        //
-        // So `(&x * &x)?` is a syntactic sugar of `x.mul(&x)?` ?
-        // At least It's possible to use `x.mul(&x)`,
-        // which matches what I've written in this project
-        // so rewrite is much easier than using EagerTensor maybe?
-        //
-        // So:
-        // `Tensor::from_vec_col_major` -> `trace.from_vec_col_major`
-        //
-        // TracedTensor does not have `shape` and `as_slice` methods.
-        // I don't have to update tenferro pretty
-        // I have to "run" the forward in order to see the intermediate result?
-        // Maybe that's what "traced" means.
-
-        // mace-torch has `prepare_graph` (mace/modules/utils.py)
-        // perhaps this is the starting point of grad (`inputs` of torch.autograd.grad)
-        // In `prepare_graph` there is `data["positions"].requires_grad_(True)`
-        //
-        //    <.xyz file>
-        //         |                         [FORWARD]
-        //         V              +------------------------------+
-        // <position tensor> ===> | a lot of tensor calculations | => <energy tensor>
-        //                        +------------------------------+           |
-        //                                                                   |
-        //                                  [BACKWARD]                       |
-        //  backprop'd            +------------------------------+           |
-        // <position tensor> <=== | grad of the operations       | <---------+
-        //                        +------------------------------+
+            .push((String::from("MACE_forces"), Property::Real(colmaj)));
     }
 
     Ok(())
