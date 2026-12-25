@@ -1722,7 +1722,7 @@ fn calculate_interaction(
                         strides: vec![1, 1],
                     }
                 };
-            };
+            }
 
             let h_tilde = &h_tilde; // [4*num_k, num_e] // ~ x1
 
@@ -1816,7 +1816,12 @@ fn calculate_interaction(
             )?; // [num_k, num_e]
 
             let c0 = &session.einsum(&[h_tilde_0, b0, a0], "mke,ke,Me->ke")?;
-            c0.tensor_read().as_tensor().unwrap().print().unwrap();
+
+            let a1 = &session.scale_real(a1, 1.0 / (3.0f64).sqrt())?;
+            let c1 = &session.einsum(&[a1, h_tilde_1], "ad,abd->bd")?;
+            let c1 = &session.einsum(&[c1, b1], "ac,ac->ac")?;
+
+            c1.tensor_read().as_tensor().unwrap().print().unwrap();
 
             // let aaa = session.scale_real(&h_tilde_0, 1.0)?;
             // aaa.tensor_read().as_tensor().unwrap().print().unwrap();
