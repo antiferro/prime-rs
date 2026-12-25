@@ -672,169 +672,45 @@ fn evaluate(
         node_feats_list.push(e_node_feats.clone());
     }
 
-    // ---- The readout layer ----
-    // Eq. (13) in the paper
-
-    let mut node_es_list = {
-        let mut node_es_list = Vec::new();
-        let x = Tensor::zeros(DType::F64, vec![embedding.num_i])?;
-        let x = runtime.constant_from(x)?;
-        node_es_list.push(x);
-        node_es_list
-    };
-
-    let i = 0usize; // ~feat_idx
-
-    let c = &node_feats_list[i];
-
-    let b = runtime.with_eager_session(engine, |s| {
-        // let node_heads = Tensor::zeros(DType::F64, vec![num_config_atoms])?;
-        // It turns out `node_heads` is unused in the reference implementation.
-        // Perhaps it's required for the argument of `forward` because of
-        // class inheritance or something.
-
-        // `self.readouts` is an instance of `torch.nn.ModuleList`.
-        // It contains instances of `mace.modules.blocks.LinearReadoutBlock` for i=0
-        // and `[...].NonLinearReadoutBlock` for i=1`.
-        // Their `forward` method have `mace.modules.wrapper_ops.Linear` modules (again).
-        // It's a wrapper for `o3.linear`.
-        // print(self._compiled_main.code)
-
-        let x = &c; // [128, num_i] ~features
-
-        // .code returns tensors with shape-1 dimensions.
-        // I don't implement it here because it doesn't change the computation
-        // Read [*] below
-        let tensordot = s.einsum(&[x, &model.readouts_0_linear_weight], "βα,β->α")?; // [num_i]
-
-        s.scale_real(&tensordot, 1.0 / (model.num_k as f64).sqrt()) // [num_i]; E^(1) in the paper
-
-        /*
-        // [*] Instead, I'll reshape the tensor to be a row vector (in pytorch, col vector) here.
-        let result = mul.reshape(&[1, num_config_atoms], engine)?;
-        */
-        // The reference implementation has `[num_atoms_arange, node_heads]` in mace.modules.models.
-        // That means, the tensor is reshaped back to a column vector
-        // (in mace-torch, it's actually row vector because pytorch is rowmaj).
-        // So I don't have to reshape to column vector here actually.
-    })?;
-    node_es_list.push(b);
-
-    // ----
-
-    let i = 1usize; // ~feat_idx
-
-    let c = &node_feats_list[i];
-
-    let b = runtime.with_eager_session(engine, |s| {
-        // NonLinearReadoutBlock
-        // linear_1 -> non_linearity -> linear_2
-        // linear_1 and linear_2 are (again) o3.Linear => print(self._compiled_main.code)
-
-        let a = {
-            let x = &c; // [128, num_i] ~features
-            let w = s.reshape(&model.readouts_1_linear_1_weight, [16, 128])?; // ~reshape_3
-
-            let tensordot = s.einsum(&[x, &w], "βα,γβ->γα")?; // [16, num_i]
-
-            let result = s.scale_real(&tensordot, 1.0 / (model.num_k as f64).sqrt())?; // [16, num_i]
-
-            // ok
-
-            result
-        };
-
-        // `self.non_linearity` is a result of `mace.tools.compile.simplify_if_compile` function.
-        // `mace.tools.compile.simplify_if_compile` was just a decorator.
-        // It decorates `e3nn.nn.Activation`, which is defined in e3nn/nn/_activation.
-        let x = {
-            // let features = &a;
-
-            // `features.narrow(dim, index, mul)` does nothing, at least
-            // for the setup I'm testing (CH3OCOOCH3 & mace-mp-0a-small)
-
-            // `act` is `normalize2mom` at least for the setup I'm testing
-            // read comment after "==== 2026-12-04 ===="
-
-            let x = s.silu(&a)?;
-            let x = s.scale_real(&x, SILU_NORMALIZATION)?;
-            // ok
-
-            x
-        };
-
-        // I don't implement the `hasattr(self, "num_heads")` condition at this point
-        // print(self._compiled_main.code) again
-        {
-            let x = &x;
-
-            let tensordot = s.einsum(&[x, &model.readouts_1_linear_2_weight], "βα,β->α")?;
-
-            let mul = s.scale_real(&tensordot, 1.0 / 16.0f64.sqrt());
-
-            // ok
-
-            mul
-        } // [num_i]; E^(2) (= E^(T)) in the paper
-    })?;
-    node_es_list.push(b);
-
-    let node_feats_list = {
-        let mut vec = Vec::new();
-        for node_feats in &node_feats_list {
-            vec.push(node_feats);
-        }
-        vec
-    }; // TODO my code is not good. there should be a better way. I should learn Rust more
-
-    let _e_node_feats_out =
-        runtime.with_eager_session(engine, |s| s.concatenate(&node_feats_list, 0))?;
-
-    let node_es_list = {
-        let mut vec = Vec::new();
-        for node_es in &node_es_list {
-            // node_es // [num_i]
-            let node_es =
-                runtime.with_eager_session(engine, |s| s.reshape(node_es, [embedding.num_i, 1]))?;
-            vec.push(node_es);
-        }
-        vec
-    }; // TODO
-    let node_es_list = {
-        let mut vec = Vec::new();
-        for node_es in &node_es_list {
-            vec.push(node_es);
-        }
-        vec
-    }; // TODO
-
-    let node_inter_es = runtime.with_eager_session(engine, |s| {
-        let x = s.concatenate(&node_es_list, 1)?; // stack
-
-        s.reduce_sum(&x, Some(&[1isize]))
+    // mace.modules.blocks.LinearReadoutBlock
+    // E^(1)_i before applying scale-shift
+    let node_inter_es = &runtime.with_eager_session(engine, |session| {
+        let weight = &model.readouts_0_linear_weight; // [num_k]
+        let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k]
+        session.einsum(&[weight, &node_feats_list[0]], "k,ki->i") // [num_i]
     })?;
 
-    /*
-    // ---- port node_inter_es ----
+    // mace.modules.blocks.NonLinearReadoutBlock
+    // E^(2)_i before applying scale-shift
+    let node_inter_es = &runtime.with_eager_session(engine, |session| {
+        let weight = &model.readouts_1_linear_1_weight; // [16*num_k]
+        let weight = &session.reshape(weight, [16, model.num_k])?; // [16, num_k]
+        let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [16, num_k]
+        let x = &session.einsum(&[weight, &node_feats_list[1]], "vk,ki->vi")?; // [16, num_i]
 
-    // node_inter_es is a result of `self.scale_shift`.
-    // `self.scale_shift` is an instance of `mace.modules.blocks.ScaleShiftBlock`.
+        let x = &session.silu(&x)?; // [16, num_i]
+        let x = &session.scale_real(&x, SILU_NORMALIZATION)?; // [16, num_i]
 
-    // effectively it's linear transformation
-    */
+        let weight = &model.readouts_1_linear_2_weight; // [16]
+        let weight = &session.scale_real(weight, 1.0 / (16.0f64).sqrt())?; // [16]
+        let x = &session.einsum(&[weight, x], "v,vi->i")?; // [num_i]
 
-    let node_inter_es = runtime.with_eager_session(engine, |s| {
-        let x = s.mul(&model.scale, &node_inter_es)?;
-        s.add(&x, &model.shift)
+        session.add(node_inter_es, x)
     })?;
 
-    let inter_e = runtime.with_eager_session(engine, |s| s.reduce_sum(&node_inter_es, None))?;
+    // mace.modules.blocks.ScaleShiftBlock
+    // E^(1)_i + E^(2)_i
+    let node_inter_es = runtime.with_eager_session(engine, |session| {
+        let x = session.mul(&model.scale, node_es)?;
+        session.add(&x, &model.shift)
+    })?;
 
-    // E
-    let total_energy = runtime.with_eager_session(engine, |s| s.add(&e_e0, &inter_e))?;
-
-    // E_i
+    // E_i = E^(0)_i + E^(1)_i + E^(2)_i
     let node_energy = runtime.with_eager_session(engine, |s| s.add(&e_node_e0, &node_inter_es))?;
+
+    // E = ∑_i′ E_i′
+    let total_energy =
+        runtime.with_eager_session(engine, |session| session.reduce_sum(&node_energy, None))?;
 
     // F_i = −∂E/∂x_i
     runtime.with_eager_session(engine, |session| session.backward(&total_energy))?;
