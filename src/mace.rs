@@ -458,6 +458,7 @@ impl Embedding {
     }
 }
 
+// mace.modules.models.ScaleShiftMACE
 fn evaluate(
     molecule: &mut Molecule,
     runtime: &Arc<EagerRuntime>,
@@ -466,23 +467,16 @@ fn evaluate(
 ) -> Result<(), Box<dyn Error>> {
     let embedding = Embedding::new(molecule, runtime, model, engine)?;
 
-    // ---- Port `node_e0` ----
-
-    // `ScaleShiftMACE` is decended from `MACE`.
-    // `self.atomic_energies_fn` is assigned a value `AtomicEnergiesBlock(atomic_energies)` in `MACE.__init__`.
-    // `atomic_energies` is inside the .model. It's named `atomic_energies_fn.atomic_energies`.
-    // `AtomicEnergiesBlock` is defined in `mace/modules/blocks.py`.
-    // The configuration I'm testing now (CH3OCOOCH3) gives a zero-vector with shape [num_i] for `node_heads`,
-    // thus the subscripting with `[num_atoms_arange, node_heads]` has no real effect
-    // (actually a colvec becomes a rowvec in PyTorch).
-
-    // e_node_e0[i] = model.atomic_energies[to_z[i]]
-    let e_node_e0 = runtime.with_eager_session(engine, |session| {
+    // E^(0) in the paper
+    // mace.modules.blocks.AtomicEnergiesBlock
+    let node_e0 = runtime.with_eager_session(engine, |session| {
         let atomic_energies = &model.atomic_energies; // [num_z]
+        let to_z = &embedding.to_z; // [num_i] // Each element points to index z
 
+        // node_e0[i] = model.atomic_energies[to_z[i]]
         session.gather(
             atomic_energies,
-            &embedding.to_z,
+            to_z,
             GatherConfig {
                 offset_dims: vec![],
                 collapsed_slice_dims: vec![0],
@@ -492,27 +486,6 @@ fn evaluate(
             },
         ) // [num_i]
     })?;
-
-    // ---- Port `e0` ----
-
-    // `scatter_sum` is defined in `mace/tools/scatter`.
-
-    let e_e0 = runtime.with_eager_session(engine, |s| s.einsum(&[&e_node_e0], "i->"))?; // []
-
-    // ---- Port `node_feats = self.node_embeddig(data["node_attrs"])` ----
-
-    // `self.node_embedding` is assigned `LinearNodeEmbeddingBlock` in `MACE.__init__`.
-    // `LinearNodeEmbeddingBlock` is defined in `mace/modules/blocks.py`.
-    // `LinearNodeEmbeddingBlock` has an attribute `self.linear`, which is assigned `mace.modules.wrapper_ops.Linear`.
-    // `mace.modules.wrapper_ops.Linear` has a branch whether cuET (maybe Cuda optimized for O(3)) is available or not. I'll go NOT.
-    // Then there is `o3.Linear` inside `mace.modules.wrappper_ops.Linear`.
-    // `o3.Linear` is defined in the Python package `e3nn`.
-    // `cd ~/Desktop; git clone https://github.com/e3nn/e3nn`
-    // `o3.Linear` is defined in `e3nn/e3nn/o3/_linear.py`.
-    // `o3.Linear.forward` has `self._compiled_main`.
-    // There is `self._codegen_register({"_compiled_main": graphmod})` inside `o3.Linear.__init__`.
-    // `graphmod` is the first item of the result tuple of _codegen_linear.
-    // `_codegen_linear` is defined in e3nn/e3nn/o3/_linear.py.
 
     // Then I have to learn from the e3nn source code.
     // I want to put breakpoints and prints in e3nn source code.
@@ -528,24 +501,6 @@ fn evaluate(
     // 5. Repeat until I understand and port into my rust code what e3nn does.
 
     // The tensor calculation of `Linear` seems to be "compiled" (graphed) by _codegen_linear.
-
-    // ==== 2026-11-28 ====
-
-    // `e3nn.o3.Linear` has ten constructor arguments.
-    //
-    // - irreps_in:          `e3.Irreps([(num_elements, (0, 1)])                         (in mace/modules/models.py)
-    // - irreps_out:         `e3.Irreps([(hidden_irreps.count(o3.Irrep(0, 1)), (0, 1))]) (in mace/modules/models.py)
-    // - f_in:               Not set. Fall back to default `None`.
-    // - f_out:              Not set. Fall back to default `None`.
-    // - internal_weights:   True                                                        (in mace/modules/wrapper_ops.py)
-    // - shared_weights:     True                                                        (in mace/modules/wrapper_ops.py)
-    // - instructions:       Not set. Fall back to default `None`.
-    // - biases:             Not set. Fall back to default `False`. (That may explain why bias is blank)
-    // - path_normalization: Not set. Fall back to default `"element"`.
-    // - _optimize_einsums:  Not set. Fall back to default `None`.
-
-    // My current understanding is (perhaps wrong) that e3nn.o3.Linear is
-    // an E(3) equivalent version of the linear block (x -> Wx+b etc.).
 
     // [I'm writing about e3nn/e3nn/o3/_linear.py...]
     // graph_mod (= self._compiled_main) is named graphmod_out inside _codegen_linear and is instance of `torch.fx.GraphModule`.
@@ -592,17 +547,18 @@ fn evaluate(
     //   ```
     //   (2026-12-09)
 
-    // ==== 2026-11-29 ====
-
-    // e_node_feats[k, i] = weight[k, to_z[i]]
-    let mut e_node_feats = runtime.with_eager_session(engine, |session| {
+    // W^(1)_kz in the paper
+    // mace.modules.blocks.LinearNodeEmbeddingBlock
+    let mut node_feats = runtime.with_eager_session(engine, |session| {
         let weight = &model.node_embedding_linear_weight; // [num_k*num_z]
         let weight = &session.reshape(weight, [model.num_k, model.num_z])?; // [num_k, num_z]
         let weight = &session.scale_real(weight, 1.0 / (model.num_z as f64).sqrt())?; // [num_k, num_z]
+        let to_z = &embedding.to_z; // [num_i] // Each element points to index z
 
+        // node_feats[k, i] = weight[k, to_z[i]]
         session.gather(
             weight,
-            &embedding.to_z,
+            to_z,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -610,41 +566,17 @@ fn evaluate(
                 index_vector_dim: 1,
                 slice_sizes: vec![model.num_k, 1],
             },
-        )
-    })?; // [num_k, num_i]
-
-    // ---- Port 'Interaction' and 'Product' ----
-    // Eq. (12) in the paper
+        ) // [num_k, num_i]
+    })?;
 
     let mut node_feats_list = Vec::new();
-
-    // let mut e_node_feats_ = e_node_feats;
-
     for layer in model.layers.iter() {
         // The second term of the RHS of Eq. (12) in the paper
-        let e_sc = calculate_sc(&e_node_feats, layer, model, engine, runtime, &embedding)?;
+        let e_sc = calculate_sc(&node_feats, layer, model, engine, runtime, &embedding)?;
         // 2nd layer OK (medium)
 
-        /*
-        e_sc
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .print()
-            .unwrap();
-        */
-        // TODO (medium) -> zero-filling
-        //
-        // In mace-torch, the shape of e_sc is
-        // - [num_i, num_k]     (colmaj) dense tensor                                      for MACE-MP-0a small model
-        // - [num_i, num_k * 4] (colmaj) tensor with [:, 0:num_k] dense and the rest zeros for MACE-MP-0a medium model
-        // - [num_i, num_k * 9] (colmaj) tensor with [:, 0:num_k] dense and the rest zeros for MACE-MP-0a large model
-        //
-        // Perhaps this is the capital L and M indices.
-        // In general, [num_i, num_k * num_a], num_a = 1^2, 2^2, 3^2
-
         let e_node_feats_ =
-            calculate_interaction(&e_node_feats, engine, &embedding, layer, runtime, model)?; // A in the paper
+            calculate_interaction(&node_feats, engine, &embedding, layer, runtime, model)?; // A in the paper
 
         /*
         e_node_feats_
@@ -655,7 +587,7 @@ fn evaluate(
             .unwrap();
         */
 
-        e_node_feats = calculate_product(
+        node_feats = calculate_product(
             &e_node_feats_,
             engine,
             &e_sc,
@@ -665,23 +597,19 @@ fn evaluate(
             model,
         )?;
 
-        // node_feats.print()?; // [128, num_i]
-
-        // e_node_feats_ = e_node_feats.duplicate()?; // TODO it's just a workaround // method not found in EagerTensor
-
-        node_feats_list.push(e_node_feats.clone());
+        node_feats_list.push(node_feats.clone());
     }
 
-    // mace.modules.blocks.LinearReadoutBlock
     // E^(1)_i before applying scale-shift
+    // mace.modules.blocks.LinearReadoutBlock
     let node_inter_es = &runtime.with_eager_session(engine, |session| {
         let weight = &model.readouts_0_linear_weight; // [num_k]
         let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k]
         session.einsum(&[weight, &node_feats_list[0]], "k,ki->i") // [num_i]
     })?;
 
-    // mace.modules.blocks.NonLinearReadoutBlock
     // E^(2)_i before applying scale-shift
+    // mace.modules.blocks.NonLinearReadoutBlock
     let node_inter_es = &runtime.with_eager_session(engine, |session| {
         let weight = &model.readouts_1_linear_1_weight; // [16*num_k]
         let weight = &session.reshape(weight, [16, model.num_k])?; // [16, num_k]
@@ -698,15 +626,15 @@ fn evaluate(
         session.add(node_inter_es, x)
     })?;
 
+    // E^(1)_i + E^(2)_i in the paper
     // mace.modules.blocks.ScaleShiftBlock
-    // E^(1)_i + E^(2)_i
     let node_inter_es = runtime.with_eager_session(engine, |session| {
-        let x = session.mul(&model.scale, node_es)?;
+        let x = session.mul(&model.scale, node_inter_es)?;
         session.add(&x, &model.shift)
     })?;
 
-    // E_i = E^(0)_i + E^(1)_i + E^(2)_i
-    let node_energy = runtime.with_eager_session(engine, |s| s.add(&e_node_e0, &node_inter_es))?;
+    // E_i = E^(0)_i + E^(1)_i + E^(2)_i in the paper
+    let node_energy = runtime.with_eager_session(engine, |s| s.add(&node_e0, &node_inter_es))?;
 
     // E = ∑_i′ E_i′
     let total_energy =
