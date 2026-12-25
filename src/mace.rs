@@ -622,7 +622,9 @@ fn evaluate(
 
     for layer in model.layers.iter() {
         // The second term of the RHS of Eq. (12) in the paper
+        println!("A");
         let e_sc = calculate_sc(&e_node_feats, layer, model, engine, runtime, &embedding)?;
+        // 2nd layer OK (medium)
 
         /*
         e_sc
@@ -642,6 +644,7 @@ fn evaluate(
         // Perhaps this is the capital L and M indices.
         // In general, [num_i, num_k * num_a], num_a = 1^2, 2^2, 3^2
 
+        println!("B");
         let e_node_feats_ =
             calculate_interaction(&e_node_feats, engine, &embedding, layer, runtime, model)?; // A in the paper
 
@@ -655,7 +658,7 @@ fn evaluate(
         */
         // OK (medium)
 
-        // Error happens inside this (medium)
+        println!("C");
         e_node_feats = calculate_product(
             &e_node_feats_,
             engine,
@@ -665,13 +668,6 @@ fn evaluate(
             &embedding,
             model,
         )?;
-
-        e_node_feats
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .print()
-            .unwrap();
 
         // node_feats.print()?; // [128, num_i]
 
@@ -1490,6 +1486,15 @@ fn calculate_sc(
             .print()
             .unwrap();
         */
+
+        let e_node_feats = &session.slice(
+            e_node_feats,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![model.num_k, embedding.num_i],
+                strides: vec![1, 1],
+            },
+        )?;
 
         session.einsum(&[e_node_feats, weight], "ki,Kik->Ki") // [num_k, num_i]
     })
