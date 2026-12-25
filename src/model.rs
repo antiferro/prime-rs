@@ -33,6 +33,11 @@ pub struct Layer {
     pub conv_tp_weights_layer2_weight: EagerTensor,
     pub conv_tp_weights_layer3_weight: EagerTensor,
 
+    pub conv_tp_compiled_main_left_right_w3j_1_1_2: Option<EagerTensor>,
+    pub conv_tp_compiled_main_left_right_w3j_1_2_1: Option<EagerTensor>,
+    pub conv_tp_compiled_main_left_right_w3j_1_2_3: Option<EagerTensor>,
+    pub conv_tp_compiled_main_left_right_w3j_1_3_2: Option<EagerTensor>,
+
     // [65536]
     pub interaction_linear_weight: EagerTensor,
 
@@ -95,6 +100,26 @@ impl Layer {
                 tensors,
                 &format!("interactions.{i}.conv_tp_weights.layer3.weight"),
             )?)?,
+            conv_tp_compiled_main_left_right_w3j_1_1_2: get_option_tensor(
+                tensors,
+                &format!("interactions.{i}.conv_tp._compiled_main_left_right._w3j_1_1_2"),
+                runtime,
+            )?,
+            conv_tp_compiled_main_left_right_w3j_1_2_1: get_option_tensor(
+                tensors,
+                &format!("interactions.{i}.conv_tp._compiled_main_left_right._w3j_1_2_1"),
+                runtime,
+            )?,
+            conv_tp_compiled_main_left_right_w3j_1_2_3: get_option_tensor(
+                tensors,
+                &format!("interactions.{i}.conv_tp._compiled_main_left_right._w3j_1_2_3"),
+                runtime,
+            )?,
+            conv_tp_compiled_main_left_right_w3j_1_3_2: get_option_tensor(
+                tensors,
+                &format!("interactions.{i}.conv_tp._compiled_main_left_right._w3j_1_3_2"),
+                runtime,
+            )?,
             interaction_linear_weight: runtime.constant_from(get_tensor(
                 tensors,
                 &format!("interactions.{i}.linear.weight"),

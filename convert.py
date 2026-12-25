@@ -99,7 +99,7 @@ def _main() -> None:
 
     tensors = dict(model.named_parameters()) | dict(model.named_buffers())
     tensors = {
-        key: tensor for (key, tensor) in tensors.items() if tensor.is_contiguous()
+        key: tensor.contiguous() for (key, tensor) in tensors.items()
     }
     save_file(tensors, args.output)
 
