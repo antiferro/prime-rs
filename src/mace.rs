@@ -1744,10 +1744,10 @@ fn calculate_interaction(
             let a2 = &session.slice(edge_attrs, slice!(vec![4, 0], vec![9, embedding.num_e]))?; // [5, num_e]
             let a3 = &session.slice(edge_attrs, slice!(vec![9, 0], vec![16, embedding.num_e]))?; // [7, num_e]
 
-            let a0_ = &session.resize(&a0, &[1, 1, embedding.num_e])?; // [1, 1, num_e]
-            let a1_ = &session.resize(&a1, &[3, 1, embedding.num_e])?; // [3, 1, num_e]
-            let a2_ = &session.resize(&a2, &[5, 1, embedding.num_e])?; // [5, 1, num_e]
-            let a3_ = &session.resize(&a3, &[7, 1, embedding.num_e])?; // [7, 1, num_e]
+            let a0_ = &session.reshape(&a0, &[1, 1, embedding.num_e])?; // [1, 1, num_e]
+            let a1_ = &session.reshape(&a1, &[3, 1, embedding.num_e])?; // [3, 1, num_e]
+            let a2_ = &session.reshape(&a2, &[5, 1, embedding.num_e])?; // [5, 1, num_e]
+            let a3_ = &session.reshape(&a3, &[7, 1, embedding.num_e])?; // [7, 1, num_e]
 
             let e_tp_weights = &e_tp_weights; // [10*num_k, num_e] // ~ w
 
@@ -1819,16 +1819,16 @@ fn calculate_interaction(
                 ),
             )?; // [num_k, num_e]
 
-            let b0_ = &session.resize(&b0, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b1_ = &session.resize(&b1, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b2_ = &session.resize(&b2, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b3_ = &session.resize(&b3, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b4_ = &session.resize(&b4, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b5_ = &session.resize(&b5, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b6_ = &session.resize(&b6, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b7_ = &session.resize(&b7, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b8_ = &session.resize(&b8, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b9_ = &session.resize(&b9, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b0_ = &session.reshape(&b0, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b1_ = &session.reshape(&b1, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b2_ = &session.reshape(&b2, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b3_ = &session.reshape(&b3, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b4_ = &session.reshape(&b4, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b5_ = &session.reshape(&b5, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b6_ = &session.reshape(&b6, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b7_ = &session.reshape(&b7, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b8_ = &session.reshape(&b8, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b9_ = &session.reshape(&b9, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
 
             let c0 = &session.einsum(&[h_tilde_0, b0, a0], "mke,ke,Me->ke")?;
 
@@ -1836,11 +1836,11 @@ fn calculate_interaction(
             let c1 = &session.einsum(&[a1, h_tilde_1], "ad,abd->bd")?;
             let c1 = &session.einsum(&[c1, b1], "ac,ac->ac")?;
 
-            let c2 = &session.einsum(&[h_tilde_0, b2, a1], "mke,ke,Me->Mke")?;
-            c2.tensor_read().as_tensor().unwrap().print().unwrap();
-
-            // let aaa = session.scale_real(&h_tilde_0, 1.0)?;
-            // aaa.tensor_read().as_tensor().unwrap().print().unwrap();
+            let c2 = &session.einsum(&[h_tilde_0_, b2_], "ac,bac->bac")?;
+            let c2 = &session.einsum(&[c2, a1_], "cbd,acd->abd")?;
+            let c2 = &session.reshape(c2, &[3 * model.num_k, 6])?;
+            let aaa = session.scale_real(&c2, 1.0)?;
+            aaa.tensor_read().as_tensor().unwrap().print().unwrap();
 
             panic!();
         } else {
