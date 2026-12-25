@@ -1749,8 +1749,74 @@ fn calculate_interaction(
 
             let b0 = &session.slice(
                 edge_attrs,
-                slice!(vec![0, 0, 0], vec![1, model.num_k, embedding.num_e]),
-            )?; // [1, num_k, num_e]
+                slice!(vec![0, 0], vec![model.num_k, embedding.num_e]),
+            )?; // [num_k, num_e]
+            let b1 = &session.slice(
+                edge_attrs,
+                slice!(
+                    vec![1 * model.num_k, 0],
+                    vec![2 * model.num_k, embedding.num_e]
+                ),
+            )?; // [num_k, num_e]
+            let b2 = &session.slice(
+                edge_attrs,
+                slice!(
+                    vec![2 * model.num_k, 0],
+                    vec![3 * model.num_k, embedding.num_e]
+                ),
+            )?; // [num_k, num_e]
+            let b3 = &session.slice(
+                edge_attrs,
+                slice!(
+                    vec![3 * model.num_k, 0],
+                    vec![4 * model.num_k, embedding.num_e]
+                ),
+            )?; // [num_k, num_e]
+            let b4 = &session.slice(
+                edge_attrs,
+                slice!(
+                    vec![4 * model.num_k, 0],
+                    vec![5 * model.num_k, embedding.num_e]
+                ),
+            )?; // [num_k, num_e]
+            let b5 = &session.slice(
+                edge_attrs,
+                slice!(
+                    vec![5 * model.num_k, 0],
+                    vec![6 * model.num_k, embedding.num_e]
+                ),
+            )?; // [num_k, num_e]
+            let b6 = &session.slice(
+                edge_attrs,
+                slice!(
+                    vec![6 * model.num_k, 0],
+                    vec![7 * model.num_k, embedding.num_e]
+                ),
+            )?; // [num_k, num_e]
+            let b7 = &session.slice(
+                edge_attrs,
+                slice!(
+                    vec![7 * model.num_k, 0],
+                    vec![8 * model.num_k, embedding.num_e]
+                ),
+            )?; // [num_k, num_e]
+            let b8 = &session.slice(
+                edge_attrs,
+                slice!(
+                    vec![8 * model.num_k, 0],
+                    vec![9 * model.num_k, embedding.num_e]
+                ),
+            )?; // [num_k, num_e]
+            let b9 = &session.slice(
+                edge_attrs,
+                slice!(
+                    vec![9 * model.num_k, 0],
+                    vec![10 * model.num_k, embedding.num_e]
+                ),
+            )?; // [num_k, num_e]
+
+            let c0 = &session.einsum("mke,ke,me->e", &[h_tilde_0, b0, a0])?;
+            let c1 = &session.einsum("mke,ke,me->e", &[h_tilde_0, b0, a0])?;
 
             panic!();
         } else {
