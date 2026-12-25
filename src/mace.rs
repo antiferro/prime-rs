@@ -1932,16 +1932,33 @@ mod test {
                 "{my_energy} {oracle_energy}"
             );
 
-            let Property::Real(my_forces) = molecule.get_property("MACE_forces").unwrap() else {
-                panic!()
+            let my_forces = match molecule.get_property("MACE_forces").unwrap() {
+                Property::Real(my_forces) => my_forces,
+                _ => panic!(),
             };
-            let Property::Real(oracle_forces) = molecule.get_property("forces").unwrap() else {
-                panic!()
+            let oracle_forces = match molecule.get_property("forces").unwrap() {
+                Property::Real(oracle_forces) => oracle_forces,
+                _ => panic!(),
             };
             for (my_force, oracle_force) in zip(my_forces, oracle_forces) {
                 assert!(
                     (my_force - oracle_force).abs() < epsilon,
                     "{my_force} {oracle_force}"
+                );
+            }
+
+            let my_energies = match molecule.get_property("MACE_node_energies").unwrap() {
+                Property::Real(my_energies) => my_energies,
+                _ => panic!(),
+            };
+            let oracle_energies = match molecule.get_property("energies").unwrap() {
+                Property::Real(oracle_energies) => oracle_energies,
+                _ => panic!(),
+            };
+            for (my_energy, oracle_energy) in zip(my_energies, oracle_energies) {
+                assert!(
+                    (my_energy - oracle_energy).abs() < epsilon,
+                    "{my_energy} {oracle_energy}"
                 );
             }
         }
