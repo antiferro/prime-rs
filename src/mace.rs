@@ -1725,18 +1725,23 @@ fn calculate_interaction(
             };
 
             let h_tilde = &h_tilde; // [4*num_k, num_e] // ~ x1
+
             let h_tilde = &session.reshape(h_tilde, &[4, model.num_k, embedding.num_e])?;
+
+            println!("c");
 
             let h_tilde_0 = &session.slice(
                 h_tilde,
-                slice!(vec![0, 0, 0], vec![1, model.num_k, embedding.num_e]),
+                SliceConfig{starts: vec![0, 0, 0], limits: vec![1, model.num_k, embedding.num_e], strides: vec![1, 1, 1]},
             )?; // [1, num_k, num_e]
             let h_tilde_1 = &session.slice(
                 h_tilde,
-                slice!(vec![1, 0, 0], vec![4, model.num_k, embedding.num_e]),
+                SliceConfig{starts: vec![1, 0, 0], limits: vec![4, model.num_k, embedding.num_e], strides: vec![1, 1, 1]},
             )?; // [3, num_k, num_e]
 
             let edge_attrs = &embedding.edge_attrs; // [16, num_e] // ~ x2
+
+            println!("b");
 
             let a0 = &session.slice(edge_attrs, slice!(vec![0, 0], vec![1, embedding.num_e]))?; // [1, num_e]
             let a1 = &session.slice(edge_attrs, slice!(vec![1, 0], vec![4, embedding.num_e]))?; // [3, num_e]
@@ -1744,79 +1749,82 @@ fn calculate_interaction(
             let a3 = &session.slice(edge_attrs, slice!(vec![9, 0], vec![16, embedding.num_e]))?; // [7, num_e]
 
             let e_tp_weights = &e_tp_weights; // [10*num_k, num_e] // ~ w
-            let e_tp_weights =
-                &session.reshape(e_tp_weights, &[10, model.num_k, embedding.num_e])?;
+
+            e_tp_weights.tensor_read().as_tensor().unwrap().print().unwrap();
+
+            println!("a");
 
             let b0 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(vec![0, 0], vec![model.num_k, embedding.num_e]),
             )?; // [num_k, num_e]
+            println!("z");
             let b1 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(
-                    vec![1 * model.num_k, 0],
+                    vec![model.num_k, 0],
                     vec![2 * model.num_k, embedding.num_e]
                 ),
             )?; // [num_k, num_e]
             let b2 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(
                     vec![2 * model.num_k, 0],
                     vec![3 * model.num_k, embedding.num_e]
                 ),
             )?; // [num_k, num_e]
             let b3 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(
                     vec![3 * model.num_k, 0],
                     vec![4 * model.num_k, embedding.num_e]
                 ),
             )?; // [num_k, num_e]
             let b4 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(
                     vec![4 * model.num_k, 0],
                     vec![5 * model.num_k, embedding.num_e]
                 ),
             )?; // [num_k, num_e]
             let b5 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(
                     vec![5 * model.num_k, 0],
                     vec![6 * model.num_k, embedding.num_e]
                 ),
             )?; // [num_k, num_e]
             let b6 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(
                     vec![6 * model.num_k, 0],
                     vec![7 * model.num_k, embedding.num_e]
                 ),
             )?; // [num_k, num_e]
             let b7 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(
                     vec![7 * model.num_k, 0],
                     vec![8 * model.num_k, embedding.num_e]
                 ),
             )?; // [num_k, num_e]
             let b8 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(
                     vec![8 * model.num_k, 0],
                     vec![9 * model.num_k, embedding.num_e]
                 ),
             )?; // [num_k, num_e]
             let b9 = &session.slice(
-                edge_attrs,
+                e_tp_weights,
                 slice!(
                     vec![9 * model.num_k, 0],
                     vec![10 * model.num_k, embedding.num_e]
                 ),
             )?; // [num_k, num_e]
 
-            let c0 = &session.einsum("mke,ke,me->e", &[h_tilde_0, b0, a0])?;
-            let c1 = &session.einsum("mke,ke,me->e", &[h_tilde_0, b0, a0])?;
+            let c0 = &session.einsum(&[h_tilde_0, b0, a0], "mke,ke,me->ke")?;
+            c0.tensor_read().as_tensor().unwrap().print().unwrap();
 
             panic!();
         } else {
