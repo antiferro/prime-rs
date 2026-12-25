@@ -830,11 +830,13 @@ fn evaluate(
 
     let inter_e = runtime.with_eager_session(engine, |s| s.reduce_sum(&node_inter_es, None))?;
 
+    // E
     let total_energy = runtime.with_eager_session(engine, |s| s.add(&e_e0, &inter_e))?;
 
-    let _node_energy = runtime.with_eager_session(engine, |s| s.add(&e_node_e0, &node_inter_es))?;
+    // E_i
+    let node_energy = runtime.with_eager_session(engine, |s| s.add(&e_node_e0, &node_inter_es))?;
 
-    // F = −∂E/∂x
+    // F_i = −∂E/∂x_i
     runtime.with_eager_session(engine, |session| session.backward(&total_energy))?;
     let grad = embedding
         .positions
@@ -844,16 +846,28 @@ fn evaluate(
     let forces = grad.neg(engine)?;
 
     {
+        let key = String::from("MACE_energy");
+
         let value: f64 = *total_energy.into_value()?.get(&[])?;
-        molecule
-            .key_value_pairs
-            .push((String::from("MACE_energy"), format!("{:?}", value)));
+        let value = format!("{:?}", value);
+
+        molecule.key_value_pairs.push((key, value));
     }
     {
+        let key = String::from("MACE_forces");
+
         let (_, colmaj) = forces.into_vec_col_major()?;
-        molecule
-            .properties
-            .push((String::from("MACE_forces"), Property::Real(colmaj)));
+        let property = Property::Real(colmaj);
+
+        molecule.properties.push((key, property));
+    }
+    {
+        let key = String::from("MACE_node_energies");
+
+        let (_, colmaj) = node_energy.into_value()?.into_vec_col_major()?;
+        let property = Property::Real(colmaj);
+
+        molecule.properties.push((key, property));
     }
 
     Ok(())
