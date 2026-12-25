@@ -1726,22 +1726,19 @@ fn calculate_interaction(
 
             let h_tilde = &h_tilde; // [4*num_k, num_e] // ~ x1
 
-            let h_tilde = &session.reshape(h_tilde, &[4, model.num_k, embedding.num_e])?;
-
-            println!("c");
-
             let h_tilde_0 = &session.slice(
                 h_tilde,
-                SliceConfig{starts: vec![0, 0, 0], limits: vec![1, model.num_k, embedding.num_e], strides: vec![1, 1, 1]},
-            )?; // [1, num_k, num_e]
+                slice!(vec![0, 0], vec![model.num_k, embedding.num_e]),
+            )?; // [num_k, num_e]
             let h_tilde_1 = &session.slice(
                 h_tilde,
-                SliceConfig{starts: vec![1, 0, 0], limits: vec![4, model.num_k, embedding.num_e], strides: vec![1, 1, 1]},
-            )?; // [3, num_k, num_e]
+                slice!(vec![model.num_k, 0], vec![4 * model.num_k, embedding.num_e]),
+            )?; // [3 * num_k, num_e]
+
+            let h_tilde_0 = &session.reshape(h_tilde_0, &[1, model.num_k, embedding.num_e])?;
+            let h_tilde_1 = &session.reshape(h_tilde_1, &[3, model.num_k, embedding.num_e])?;
 
             let edge_attrs = &embedding.edge_attrs; // [16, num_e] // ~ x2
-
-            println!("b");
 
             let a0 = &session.slice(edge_attrs, slice!(vec![0, 0], vec![1, embedding.num_e]))?; // [1, num_e]
             let a1 = &session.slice(edge_attrs, slice!(vec![1, 0], vec![4, embedding.num_e]))?; // [3, num_e]
@@ -1750,15 +1747,10 @@ fn calculate_interaction(
 
             let e_tp_weights = &e_tp_weights; // [10*num_k, num_e] // ~ w
 
-            e_tp_weights.tensor_read().as_tensor().unwrap().print().unwrap();
-
-            println!("a");
-
             let b0 = &session.slice(
                 e_tp_weights,
                 slice!(vec![0, 0], vec![model.num_k, embedding.num_e]),
             )?; // [num_k, num_e]
-            println!("z");
             let b1 = &session.slice(
                 e_tp_weights,
                 slice!(
@@ -1823,8 +1815,11 @@ fn calculate_interaction(
                 ),
             )?; // [num_k, num_e]
 
-            let c0 = &session.einsum(&[h_tilde_0, b0, a0], "mke,ke,me->ke")?;
+            let c0 = &session.einsum(&[h_tilde_0, b0, a0], "mke,ke,Me->ke")?;
             c0.tensor_read().as_tensor().unwrap().print().unwrap();
+
+            // let aaa = session.scale_real(&h_tilde_0, 1.0)?;
+            // aaa.tensor_read().as_tensor().unwrap().print().unwrap();
 
             panic!();
         } else {
