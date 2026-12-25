@@ -1868,12 +1868,7 @@ fn calculate_interaction(
             let c9 = &session.einsum(&[c9, b9_], "acbd,cbd->abd")?;
             let c9 = &session.reshape(c9, &[7 * model.num_k, embedding.num_e])?;
 
-            let cat = &session.concatenate(&[c0, c1, c2, c3, c4, c5, c6, c7, c8, c9], 0)?;
-
-            let aaa = session.scale_real(&cat, 1.0)?;
-            aaa.tensor_read().as_tensor().unwrap().print().unwrap();
-
-            panic!();
+            session.concatenate(&[c0, c1, c2, c3, c4, c5, c6, c7, c8, c9], 0)? // [num_k*40, num_e]
         } else {
             let a0 = session.slice(
                 &embedding.edge_attrs,
@@ -1977,8 +1972,6 @@ fn calculate_interaction(
 
             session.concatenate(&[&c0, &c1, &c2, &c3], 0)? // [num_k * 16, num_e]
         };
-        // 2nd layer WRONG (medium)
-        // e_mji.tensor_read().as_tensor().unwrap().print().unwrap();
 
         // ==== 2026-11-11 ====
 
@@ -2003,7 +1996,10 @@ fn calculate_interaction(
 
         let z = session.constant_from(Tensor::zeros(
             DType::F64,
-            vec![model.num_k * 16, embedding.num_i],
+            vec![
+                e_mji.tensor_read().as_tensor().unwrap().shape()[0],
+                embedding.num_i,
+            ],
         )?)?;
 
         // Sum over j in Eq. (8) in the paper
@@ -2018,6 +2014,7 @@ fn calculate_interaction(
                 index_vector_dim: 1,
             },
         )?;
+        message.tensor_read().as_tensor().unwrap().print().unwrap();
         // Get the desired result by chance after some try-and-error!
         // TODO: understand the `CoreOps::scatter` API
 
@@ -2031,6 +2028,20 @@ fn calculate_interaction(
         // Compiled graph on e3 again
         // a0 to a3: ϕ in the "Deep Dive" notebook
         // A in the paper
+
+        // ```py
+        // # mace/mace/modules.blocks.py RealAgnosticResidualInteractionBlock
+        // print(self.linear)
+        // ```
+        //
+        // 1st layer (small):  128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
+        // 2nd layer (small):  128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
+        //
+        // 1st layer (medium): 128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
+        // 2nd layer (medium): 256x0e+384x1o+384x2e+256x3o -> 128x0e+128x1o+128x2e+128x3o
+        //
+        // 1st layer (large):  128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
+        // 2nd layer (large):  384x0e+640x1o+640x2e+512x3o -> 128x0e+128x1o+128x2e+128x3o
 
         let a0 = session.slice(
             &message,
@@ -2125,20 +2136,10 @@ fn calculate_interaction(
 
         // =-=-=-=-=-=-=
 
-        // a is "lαc" [num_l, 128, num_i] (in COLMAJ) (num_l is 1, 3, 5, 7 for a0, ..., a3)
-        // b is "αβ" [128, 128]
-        // ```pseudo-pytorch-python
-        // x = tensordot(a0, b0, ([1], [0]), None, ) # As if "cαl,αβ->clβ" (in rowmaj)
-        // x = torch.permute(x, [0, 2, 1]) # As if "clβ->cβl" (in rowmaj)
-        // ```
-
-        // But I'm computing in colmaj!
         let x0 = session.einsum(&[&b0, &a0], "Kk,mki->mKi")?; // [1, num_k, num_i]
         let x1 = session.einsum(&[&b1, &a1], "Kk,mki->mKi")?; // [3, num_k, num_i]
         let x2 = session.einsum(&[&b2, &a2], "Kk,mki->mKi")?; // [5, num_k, num_i]
         let x3 = session.einsum(&[&b3, &a3], "Kk,mki->mKi")?; // [7, num_k, num_i]
-
-        // TODO: By the way, where is η?
 
         let y = session.concatenate(&[&x0, &x1, &x2, &x3], 0)?;
 
