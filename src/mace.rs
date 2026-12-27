@@ -257,8 +257,9 @@ impl Embedding {
             s.sqrt(&a)
         })?; // [num_e] // Scalar r_ij (not r_i) in the paper
 
-        let edge_attrs = runtime.with_eager_session(engine, |s| {
-            let x = s.slice(
+        let edge_attrs = runtime.with_eager_session(engine, |session| {
+            // Cartesian components of edge vectors
+            let x = session.slice(
                 &e_vectors,
                 SliceConfig {
                     starts: vec![0, 0],
@@ -266,7 +267,7 @@ impl Embedding {
                     strides: vec![1, 1],
                 },
             )?;
-            let y = s.slice(
+            let y = session.slice(
                 &e_vectors,
                 SliceConfig {
                     starts: vec![1, 0],
@@ -274,7 +275,7 @@ impl Embedding {
                     strides: vec![1, 1],
                 },
             )?;
-            let z = s.slice(
+            let z = session.slice(
                 &e_vectors,
                 SliceConfig {
                     starts: vec![2, 0],
@@ -283,119 +284,120 @@ impl Embedding {
                 },
             )?;
 
-            let ux = s.div(&x, &e_lengths)?;
-            let uy = s.div(&y, &e_lengths)?;
-            let uz = s.div(&z, &e_lengths)?;
+            // Cartesian componets of edge direction vectors
+            let x = session.div(&x, &e_lengths)?;
+            let y = session.div(&y, &e_lengths)?;
+            let z = session.div(&z, &e_lengths)?;
 
-            // I referred to e3nn/o3/_spherical_harmonics.py (e3nn v0.6).
-            // for the formulae of Ylm.
+            let xx = session.mul(&x, &x)?;
+            let yy = session.mul(&y, &y)?;
+            let zz = session.mul(&z, &z)?;
 
-            // let y00 = 1.0f64;
-
-            let y00 = Tensor::ones(DType::F64, vec![1, num_e])?;
-            let e_y00 = s.constant_from(y00.duplicate()?)?;
-
-            // let y10 = (3.0f64).sqrt() * ex;
-            let y10 = s.scale_real(&ux, (3.0f64).sqrt())?;
-            // let y11 = (3.0f64).sqrt() * ey;
-            let y11 = s.scale_real(&uy, (3.0f64).sqrt())?;
-            // let y12 = (3.0f64).sqrt() * ez;
-            let y12 = s.scale_real(&uz, (3.0f64).sqrt())?;
-
-            // let y20 = (15.0f64).sqrt() * ez * ex;
-            let y20 = s.mul(&uz, &ux)?;
-            let y20 = s.scale_real(&y20, (15.0f64).sqrt())?;
-            // let y21 = (15.0f64).sqrt() * ex * ey;
-            let y21 = s.mul(&ux, &uy)?;
-            let y21 = s.scale_real(&y21, (15.0f64).sqrt())?;
-            // let y22 = (5.0f64).sqrt() * (ey * ey - ez * ez / 2.0 - ex * ex / 2.0);
-            // let y22 = uy
-            //     .mul(&uy, engine)?
-            //     .sub(
-            //         &uz.mul(&uz, engine)?.scale_real(0.5, engine)?,
-            //         engine,
-            //     )?
-            //     .sub(
-            //         &ux.mul(&ux, engine)?.scale_real(0.5, engine)?,
-            //         engine,
-            //     )?
-            //     .scale_real((5.0f64).sqrt(), engine)?;
-            let uxux = s.mul(&ux, &ux)?;
-            let uyuy = s.mul(&uy, &uy)?;
-            let uzuz = s.mul(&uz, &uz)?;
-            let y22 = {
-                let d = s.scale_real(&uzuz, 0.5)?;
-                let b = s.sub(&uyuy, &d)?;
-                let c = s.scale_real(&uxux, 0.5)?;
-                let a = s.sub(&b, &c)?;
-                s.scale_real(&a, (5.0f64).sqrt())?
+            // Real spherical harmonics
+            // I read the result of `real_spherical_harmonics.py`, simplified it with
+            // x² + y² + z² = 1 by hand, and obtained the formulas.
+            let rsh_0_0 = {
+                // 1
+                let rsh = Tensor::ones(DType::F64, vec![1, num_e])?;
+                session.constant_from(rsh)?
             };
-            // let y23 = (15.0f64).sqrt() * ey * ez;
-            let uyuz = s.mul(&uy, &uz)?;
-            let y23 = { s.scale_real(&uyuz, (15.0f64).sqrt())? };
-            // let y24 = (15.0f64).sqrt() * (ez * ez / 2.0 - ex * ex / 2.0);
-            let y24 = {
-                let b = s.scale_real(&uzuz, 0.5)?;
-                let c = s.scale_real(&uxux, 0.5)?;
-                let a = s.sub(&b, &c)?;
-                s.scale_real(&a, (15.0f64).sqrt())?
+            let rsh_1_m1 = {
+                // √3 x
+                session.scale_real(&x, (3.0f64).sqrt())?
             };
-
-            // let y30 = (42.0f64).sqrt() / 6.0 * (y20 * ez + y24 * ex);
-            let y30 = {
-                let b = s.mul(&y20, &uz)?;
-                let c = s.mul(&y24, &ux)?;
-                let a = s.add(&b, &c)?;
-                s.scale_real(&a, (42.0f64).sqrt() / 6.0)?
+            let rsh_1_0 = {
+                // √3 y
+                session.scale_real(&y, (3.0f64).sqrt())?
             };
-            // let y31 = (7.0f64).sqrt() * y20 * ey;
-            let y31 = {
-                let a = s.mul(&y20, &uy)?;
-                s.scale_real(&a, (7.0f64).sqrt())?
+            let rsh_1_p1 = {
+                // √3 z
+                session.scale_real(&z, (3.0f64).sqrt())?
             };
-            // let y32 = (168.0f64).sqrt() / 8.0 * (4.0 * ey * ey - ex * ex - ez * ez) * ex;
-            let y32 = {
-                let b = s.scale_real(&uyuy, 4.0)?;
-                let c = s.sub(&b, &uxux)?;
-                let d = s.sub(&c, &uzuz)?;
-                let a = s.mul(&d, &ux)?;
-                s.scale_real(&a, (168.0f64).sqrt() / 8.0)?
+            let rsh_2_m2 = {
+                // √15 z x
+                let rsh = session.mul(&z, &x)?;
+                session.scale_real(&rsh, (15.0f64).sqrt())?
             };
-            // let y33 = (7.0f64).sqrt() / 2.0 * ey * (2.0 * ey * ey - 3.0 * ex * ex - 3.0 * ez * ez);
-            let y33 = {
-                let b = s.scale_real(&uyuy, 2.0)?;
-                let c = s.scale_real(&uxux, 3.0)?;
-                let d = s.scale_real(&uzuz, 3.0)?;
-                let e = s.sub(&b, &c)?;
-                let a = s.sub(&e, &d)?;
-                let f = s.mul(&a, &uy)?;
-                s.scale_real(&f, (7.0f64).sqrt() / 2.0)?
+            let rsh_2_m1 = {
+                // √15 x y
+                let rsh = session.mul(&x, &y)?;
+                session.scale_real(&rsh, (15.0f64).sqrt())?
             };
-            // let y34 = (168.0f64).sqrt() / 8.0 * ez * (4.0 * ey * ey - ex * ex - ez * ez);
-            let y34 = {
-                let b = s.scale_real(&uyuy, 4.0)?;
-                let c = s.sub(&b, &uxux)?;
-                let a = s.sub(&c, &uzuz)?;
-                let d = s.mul(&uz, &a)?;
-                s.scale_real(&d, (168.0f64).sqrt() / 8.0)?
+            let rsh_2_0 = {
+                // √5/2 (2y² − z² − x²)
+                let yy2 = session.scale_real(&yy, 2.0)?;
+                let rsh = session.sub(&yy2, &zz)?;
+                let rsh = session.sub(&rsh, &xx)?;
+                session.scale_real(&rsh, (5.0f64).sqrt() / 2.0)?
             };
-            // let y35 = (7.0f64).sqrt() * y24 * ey;
-            let y35 = {
-                let a = s.mul(&y24, &uy)?;
-                s.scale_real(&a, (7.0f64).sqrt())?
+            let rsh_2_p1 = {
+                // √15 y z
+                let rsh = session.mul(&y, &z)?;
+                session.scale_real(&rsh, (15.0f64).sqrt())?
             };
-            // let y36 = (42.0f64).sqrt() / 6.0 * (y24 * ez - y20 * ex);
-            let y36 = {
-                let b = s.mul(&y24, &uz)?;
-                let c = s.mul(&y20, &ux)?;
-                let a = s.sub(&b, &c)?;
-                s.scale_real(&a, (42.0f64).sqrt() / 6.0)?
+            let rsh_2_p2 = {
+                // √5/2 (z² − x²)
+                let rsh = session.sub(&zz, &xx)?;
+                session.scale_real(&rsh, (15.0f64).sqrt() / 2.0)?
+            };
+            let rsh_3_m3 = {
+                // √70/4 (3z² − x²) x
+                let zz3 = session.scale_real(&zz, 3.0)?;
+                let rsh = session.sub(&zz3, &xx)?;
+                let rsh = session.mul(&rsh, &x)?;
+                session.scale_real(&rsh, (70.0f64).sqrt() / 4.0)?
+            };
+            let rsh_3_m2 = {
+                // √105 y z x
+                let rsh = session.mul(&y, &z)?;
+                let rsh = session.mul(&rsh, &x)?;
+                session.scale_real(&rsh, (105.0f64).sqrt())?
+            };
+            let rsh_3_m1 = {
+                // √42/4 (4y² − z² − x²) x
+                let yy4 = session.scale_real(&yy, 4.0)?;
+                let rsh = session.sub(&yy4, &zz)?;
+                let rsh = session.sub(&rsh, &xx)?;
+                let rsh = session.mul(&rsh, &x)?;
+                session.scale_real(&rsh, (42.0f64).sqrt() / 4.0)?
+            };
+            let rsh_3_0 = {
+                // √7/2 (2y² − 3z² − 3x²) y
+                let yy2 = session.scale_real(&yy, 2.0)?;
+                let zz3 = session.scale_real(&zz, 3.0)?;
+                let xx3 = session.scale_real(&xx, 3.0)?;
+                let rsh = session.sub(&yy2, &zz3)?;
+                let rsh = session.sub(&rsh, &xx3)?;
+                let rsh = session.mul(&rsh, &y)?;
+                session.scale_real(&rsh, (7.0f64).sqrt() / 2.0)?
+            };
+            let rsh_3_p1 = {
+                // √42/4 (4y² − z² − x²) z
+                let yy4 = session.scale_real(&yy, 4.0)?;
+                let rsh = session.sub(&yy4, &zz)?;
+                let rsh = session.sub(&rsh, &xx)?;
+                let rsh = session.mul(&rsh, &z)?;
+                session.scale_real(&rsh, (42.0f64).sqrt() / 4.0)?
+            };
+            let rsh_3_p2 = {
+                // √105/2 (z² − x²) y
+                let rsh = session.sub(&zz, &xx)?;
+                let rsh = session.mul(&rsh, &y)?;
+                session.scale_real(&rsh, (105.0f64).sqrt() / 2.0)?
+            };
+            let rsh_3_p3 = {
+                // √70/4 (z² − 3x²) z
+                let xx3 = session.scale_real(&xx, 3.0)?;
+                let rsh = session.sub(&zz, &xx3)?;
+                let rsh = session.mul(&rsh, &z)?;
+                session.scale_real(&rsh, (70.0f64).sqrt() / 4.0)?
             };
 
-            s.concatenate(
+            session.concatenate(
                 &[
-                    &e_y00, &y10, &y11, &y12, &y20, &y21, &y22, &y23, &y24, &y30, &y31, &y32, &y33,
-                    &y34, &y35, &y36,
+                    &rsh_0_0, &rsh_1_m1, &rsh_1_0, &rsh_1_p1, &rsh_2_m2, &rsh_2_m1, &rsh_2_0,
+                    &rsh_2_p1, &rsh_2_p2, &rsh_3_m3, &rsh_3_m2, &rsh_3_m1, &rsh_3_0, &rsh_3_p1,
+                    &rsh_3_p2, &rsh_3_p3,
                 ],
                 0,
             )
