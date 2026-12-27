@@ -23,16 +23,12 @@ def _main() -> None:
 
 
 def _print_real_spherical_harmonic(n: int, m: int) -> None:
-    x = Symbol("x", zero=False, real=True)
-    y = Symbol("y", zero=False, real=True)
-    z = Symbol("z", zero=False, real=True)
-
     theta = Symbol("theta", real=True)
     phi = Symbol("phi", real=True)
 
     a = Znm(n, m, theta, phi) / Znm(0, 0, theta, phi)
 
-    # Fill the difference of phase conventions between SymPy and o3nn.
+    # Fill the difference of the phase conventions between SymPy and o3nn.
     if m < 0:
         a *= -1
     if m > 0:
@@ -43,13 +39,16 @@ def _print_real_spherical_harmonic(n: int, m: int) -> None:
     a = a.trigsimp()
     a = a.expand(trig=True)
 
+    x = Symbol("x", real=True)
+    y = Symbol("y", real=True)
+    z = Symbol("z", real=True)
+
     a = a.subs(sin(theta) * sin(phi), x)
     a = a.subs(cos(theta), y)
     a = a.subs(sin(theta) * cos(phi), z)
-    a = a.subs(sin(theta) ** 2, 1 - y**2)
+    a = a.subs(sin(theta) ** 2, x**2 + z**2)
 
     a = a.factor()
-
     print(a)
 
 
