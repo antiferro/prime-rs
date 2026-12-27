@@ -60,10 +60,10 @@ class Debug:
         self._print_model(f"off_{model_name}", model)
 
     def _print_model(self, file_name: str, model) -> None:
-        with open(self._path.joinpath(f"{file_name}_arch"), "w") as file:
+        with open(self._path.joinpath(f"{file_name}_arch.txt"), "w") as file:
             print(model, file=file)
 
-        with open(self._path.joinpath(f"{file_name}_tens"), "w") as file:
+        with open(self._path.joinpath(f"{file_name}_tens.txt"), "w") as file:
             print("# parameters", file=file)
             for name, tensor in sorted(model.named_parameters()):
                 print(
@@ -76,6 +76,14 @@ class Debug:
                     f"{name:64} {list(tensor.shape)!r:32} {tensor.is_contiguous()!r:5}",
                     file=file,
                 )
+
+        # "module 'matplotlib.cm' has no attribute 'get_cmap'"
+        # Workaround: `uv pip install --upgrade 'matplotlib<3.11'
+        for i, interaction in enumerate(model.interactions):
+            fig, _ = interaction.conv_tp.visualize()
+            fig.suptitle(interaction.conv_tp, fontsize=8)
+            fig.savefig(self._path.joinpath(f"{file_name}_{i}.png"))
+            fig.clf()
 
 
 if __name__ == "__main__":
