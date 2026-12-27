@@ -5,7 +5,7 @@ from pathlib import Path
 from warnings import catch_warnings
 
 with catch_warnings(action="ignore"):
-    from mace.calculators import mace_off, mace_mdp, mace_mp
+    from mace.calculators import mace_mdp, mace_mp, mace_off
 
 
 class Debug:

@@ -1,8 +1,6 @@
 """Real spherical harmonics"""
 
-from sympy import Integer, Symbol, Znm, atan, powsimp, simplify, sqrt, sqrtdenest, expand, collect, factor, cancel, powsimp, radsimp, atan2, trigsimp, expand_trig, atan, sin, cos, exp, pi
-from sympy.core.assumptions import assumptions
-from sympy.simplify.cse_main import opt_cse
+from sympy import Symbol, Znm, cos, sin
 
 
 def _main() -> None:
@@ -29,35 +27,12 @@ def _print_real_spherical_harmonic(n: int, m: int) -> None:
     y = Symbol("y", zero=False, real=True)
     z = Symbol("z", zero=False, real=True)
 
-    '''
-    theta = atan2(-sqrt(z**2 + x**2), y)
-    phi = atan2(x, z)
-
-    a = Znm(n, m, theta, phi) / Znm(0, 0, theta, phi)
-    a = simplify(a)
-    a = expand_trig(a)
-    a = simplify(a)
-    a = expand(a, func=True)
-    a = expand(a)
-    a = factor(a)
-    a = simplify(a, ratio=3)
-    print(a)
-    a = simplify(a, ratio=3)
-    a = simplify(a)
-    a = factor(a)
-    a = a.replace(x ** 2 + y ** 2 + z ** 2, 1)
-    a = radsimp(a)
-    a = powsimp(a, force=True)
-    a = factor(a)
-
-    # print(simplify(simplify((Znm(1, 0, theta, phi) / norm).expand(func=True)).replace(x**2 + y**2 + z**2, Integer("1")), radsimp=True))
-    '''
-
-    theta = Symbol("θ", real=True)
-    phi = Symbol("φ", real=True)
+    theta = Symbol("theta", real=True)
+    phi = Symbol("phi", real=True)
 
     a = Znm(n, m, theta, phi) / Znm(0, 0, theta, phi)
 
+    # Fill the difference of phase conventions between SymPy and o3nn.
     if m < 0:
         a *= -1
     if m > 0:
@@ -67,11 +42,12 @@ def _print_real_spherical_harmonic(n: int, m: int) -> None:
     a = a.expand(complex=True)
     a = a.trigsimp()
     a = a.expand(trig=True)
-    
-    a = a.subs(sin(theta) * sin(phi), y)
-    a = a.subs(cos(theta), z)
-    a = a.subs(sin(theta) * cos(phi), x)
-    a = a.subs(sin(theta) ** 2, y**2 + x**2)
+
+    a = a.subs(sin(theta) * sin(phi), x)
+    a = a.subs(cos(theta), y)
+    a = a.subs(sin(theta) * cos(phi), z)
+    a = a.subs(sin(theta) ** 2, 1 - y**2)
+
     a = a.factor()
 
     print(a)
