@@ -10,9 +10,9 @@ use tenferro_einsum::EagerEinsumOps;
 use tenferro_runtime::{CoreOps, GatherConfig, ScatterConfig, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
+use crate::e3::EagerE3Ops;
 use crate::model::{Layer, Model};
 use crate::xyz::{Molecule, Property};
-use crate::e3::EagerE3Ops;
 
 // A Monte-Carlo approximate value of the second moment of silu(z) for random variable z which is
 // sampled from the normal distribution.
@@ -1616,7 +1616,12 @@ fn calculate_interaction(
             let y = session.e3_linear(
                 &message,
                 &layer.interaction_linear_weight,
-                &[2 * model.num_k, 3 * model.num_k, 3 * model.num_k, 2 * model.num_k],
+                &[
+                    2 * model.num_k,
+                    3 * model.num_k,
+                    3 * model.num_k,
+                    2 * model.num_k,
+                ],
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 embedding.num_i,
             )?;
