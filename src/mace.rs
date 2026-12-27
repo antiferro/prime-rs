@@ -1369,8 +1369,6 @@ fn calculate_interaction(
             // ? 128x0e x 1x0e -> 128x0e
             let c0 = &session.einsum(&[h_tilde_0, b0, a0], "mke,ke,Me->ke")?;
             let aaa = &session.scale_real(c0, 1.0)?;
-            aaa.tensor_read().as_tensor().unwrap().print().unwrap();
-            panic!();
 
             // ? 128x1o x 1x1o -> 128x0e
             let a1 = &session.scale_real(a1, 1.0 / (3.0f64).sqrt())?;
@@ -1603,107 +1601,232 @@ fn calculate_interaction(
         // 1st layer (large):  128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
         // 2nd layer (large):  384x0e+640x1o+640x2e+512x3o -> 128x0e+128x1o+128x2e+128x3o
 
-        let a0 = session.slice(
-            &message,
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![model.num_k, embedding.num_i],
-                strides: vec![1, 1],
-            },
-        )?;
-        let a0 = session.reshape(&a0, [1, model.num_k, embedding.num_i])?;
+        println!("----");
+        message.tensor_read().as_tensor().unwrap().print().unwrap();
+        layer
+            .interaction_linear_weight
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .print()
+            .unwrap();
 
-        let a1 = session.slice(
-            &message,
-            SliceConfig {
-                starts: vec![model.num_k, 0],
-                limits: vec![model.num_k * 4, embedding.num_i],
-                strides: vec![1, 1],
-            },
-        )?;
-        let a1 = session.reshape(&a1, [3, model.num_k, embedding.num_i])?;
+        if message.tensor_read().as_tensor().unwrap().shape()[0] == 40 * model.num_k {
+            // 256x0e+384x1o+384x2e+256x3o -> 128x0e+128x1o+128x2e+128x3o
 
-        let a2 = session.slice(
-            &message,
-            SliceConfig {
-                starts: vec![model.num_k * 4, 0],
-                limits: vec![model.num_k * 9, embedding.num_i],
-                strides: vec![1, 1],
-            },
-        )?;
-        let a2 = session.reshape(&a2, [5, model.num_k, embedding.num_i])?;
+            let a0 = session.slice(
+                &message,
+                SliceConfig {
+                    starts: vec![0, 0],
+                    limits: vec![model.num_k * 2, embedding.num_i],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a0 = session.reshape(&a0, [1, 2 * model.num_k, embedding.num_i])?; // 2 = 2 (256/num_k) * 1 (l=0)
 
-        let a3 = session.slice(
-            &message,
-            SliceConfig {
-                starts: vec![model.num_k * 9, 0],
-                limits: vec![model.num_k * 16, embedding.num_i],
-                strides: vec![1, 1],
-            },
-        )?;
-        let a3 = session.reshape(&a3, [7, model.num_k, embedding.num_i])?;
+            let a1 = session.slice(
+                &message,
+                SliceConfig {
+                    starts: vec![model.num_k * 2, 0],
+                    limits: vec![model.num_k * 11, embedding.num_i],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a1 = session.reshape(&a1, [3, 3 * model.num_k, embedding.num_i])?; // 9 = 3 (384/num_k) * 3 (l=1)
 
-        // ~+~+~+~
+            let a2 = session.slice(
+                &message,
+                SliceConfig {
+                    starts: vec![model.num_k * 11, 0],
+                    limits: vec![model.num_k * 26, embedding.num_i],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a2 = session.reshape(&a2, [5, 3 * model.num_k, embedding.num_i])?; // 15 = 3 (384/num_k) * 5 (l=2)
 
-        // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook (???)
+            let a3 = session.slice(
+                &message,
+                SliceConfig {
+                    starts: vec![model.num_k * 26, 0],
+                    limits: vec![model.num_k * 40, embedding.num_i],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a3 = session.reshape(&a3, [7, 2 * model.num_k, embedding.num_i])?; // 14 = 2 (256/num_k) * 7 (l=3)
 
-        let b0 = session.slice(
-            &layer.interaction_linear_weight,
-            SliceConfig {
-                starts: vec![0],
-                limits: vec![model.num_k * model.num_k],
-                strides: vec![1],
-            },
-        )?;
-        let b0 = session.reshape(&b0, [model.num_k, model.num_k])?;
+            // ~+~+~+~
 
-        let b1 = session.slice(
-            &layer.interaction_linear_weight,
-            SliceConfig {
-                starts: vec![model.num_k * model.num_k],
-                limits: vec![model.num_k * model.num_k * 2],
-                strides: vec![1],
-            },
-        )?;
-        let b1 = session.reshape(&b1, [model.num_k, model.num_k])?;
+            // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook (???)
 
-        let b2 = session.slice(
-            &layer.interaction_linear_weight,
-            SliceConfig {
-                starts: vec![model.num_k * model.num_k * 2],
-                limits: vec![model.num_k * model.num_k * 3],
-                strides: vec![1],
-            },
-        )?;
-        let b2 = session.reshape(&b2, [model.num_k, model.num_k])?;
+            let b0 = session.slice(
+                &layer.interaction_linear_weight,
+                SliceConfig {
+                    starts: vec![0],
+                    limits: vec![2 * model.num_k * model.num_k],
+                    strides: vec![1],
+                },
+            )?;
+            let b0 = session.reshape(&b0, [model.num_k, 2 * model.num_k])?; // 2 (256/num_k)
 
-        let b3 = session.slice(
-            &layer.interaction_linear_weight,
-            SliceConfig {
-                starts: vec![model.num_k * model.num_k * 3],
-                limits: vec![model.num_k * model.num_k * 4],
-                strides: vec![1],
-            },
-        )?;
-        let b3 = session.reshape(&b3, [model.num_k, model.num_k])?;
+            let b1 = session.slice(
+                &layer.interaction_linear_weight,
+                SliceConfig {
+                    starts: vec![2 * model.num_k * model.num_k],
+                    limits: vec![5 * model.num_k * model.num_k],
+                    strides: vec![1],
+                },
+            )?;
+            let b1 = session.reshape(&b1, [model.num_k, 3 * model.num_k])?; // 3 (384/num_k)
 
-        // =-=-=-=-=-=-=
+            let b2 = session.slice(
+                &layer.interaction_linear_weight,
+                SliceConfig {
+                    starts: vec![5 * model.num_k * model.num_k],
+                    limits: vec![8 * model.num_k * model.num_k],
+                    strides: vec![1],
+                },
+            )?;
+            let b2 = session.reshape(&b2, [model.num_k, 3 * model.num_k])?; // 3 (384/num_k)
 
-        let a0 = session.scale_real(&a0, 1.0 / (model.num_k as f64).sqrt())?; // [1, num_k, num_i]
-        let a1 = session.scale_real(&a1, 1.0 / (model.num_k as f64).sqrt())?; // [3, num_k, num_i]
-        let a2 = session.scale_real(&a2, 1.0 / (model.num_k as f64).sqrt())?; // [5, num_k, num_i]
-        let a3 = session.scale_real(&a3, 1.0 / (model.num_k as f64).sqrt())?; // [7, num_k, num_i]
+            let b3 = session.slice(
+                &layer.interaction_linear_weight,
+                SliceConfig {
+                    starts: vec![8 * model.num_k * model.num_k],
+                    limits: vec![10 * model.num_k * model.num_k],
+                    strides: vec![1],
+                },
+            )?;
+            let b3 = session.reshape(&b3, [model.num_k, 2 * model.num_k])?; // 2 (256/num_k)
 
-        // =-=-=-=-=-=-=
+            // =-=-=-=-=-=-=
 
-        let x0 = session.einsum(&[&b0, &a0], "Kk,mki->mKi")?; // [1, num_k, num_i]
-        let x1 = session.einsum(&[&b1, &a1], "Kk,mki->mKi")?; // [3, num_k, num_i]
-        let x2 = session.einsum(&[&b2, &a2], "Kk,mki->mKi")?; // [5, num_k, num_i]
-        let x3 = session.einsum(&[&b3, &a3], "Kk,mki->mKi")?; // [7, num_k, num_i]
+            // let a0 = session.scale_real(&a0, 1.0 / (model.num_k as f64).sqrt())?; // [1, num_k, num_i]
+            // let a1 = session.scale_real(&a1, 1.0 / (model.num_k as f64).sqrt())?; // [3, num_k, num_i]
+            // let a2 = session.scale_real(&a2, 1.0 / (model.num_k as f64).sqrt())?; // [5, num_k, num_i]
+            // let a3 = session.scale_real(&a3, 1.0 / (model.num_k as f64).sqrt())?; // [7, num_k, num_i]
 
-        let y = session.concatenate(&[&x0, &x1, &x2, &x3], 0)?;
+            let a0 = session.scale_real(&a0, 1.0 / (2.0 * model.num_k as f64).sqrt())?; // [1, num_k, num_i]
+            let a1 = session.scale_real(&a1, 1.0 / (3.0 * model.num_k as f64).sqrt())?; // [3, num_k, num_i]
+            let a2 = session.scale_real(&a2, 1.0 / (3.0 * model.num_k as f64).sqrt())?; // [5, num_k, num_i]
+            let a3 = session.scale_real(&a3, 1.0 / (2.0 * model.num_k as f64).sqrt())?; // [7, num_k, num_i]
 
-        session.div(&y, &layer.avg_num_neighbors) // [16, num_k, num_i]
+            // =-=-=-=-=-=-=
+
+            let x0 = session.einsum(&[&b0, &a0], "Kk,mki->mKi")?; // [1, num_k, num_i]
+            let x1 = session.einsum(&[&b1, &a1], "Kk,mki->mKi")?; // [3, num_k, num_i]
+            let x2 = session.einsum(&[&b2, &a2], "Kk,mki->mKi")?; // [5, num_k, num_i]
+            let x3 = session.einsum(&[&b3, &a3], "Kk,mki->mKi")?; // [7, num_k, num_i]
+
+            let y = session.concatenate(&[&x0, &x1, &x2, &x3], 0)?;
+
+            let y = session.div(&y, &layer.avg_num_neighbors)?; // [16, num_k, num_i]
+
+            y.tensor_read().as_tensor().unwrap().print().unwrap();
+            // ok
+            panic!();
+        } else {
+            let a0 = session.slice(
+                &message,
+                SliceConfig {
+                    starts: vec![0, 0],
+                    limits: vec![model.num_k, embedding.num_i],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a0 = session.reshape(&a0, [1, model.num_k, embedding.num_i])?;
+
+            let a1 = session.slice(
+                &message,
+                SliceConfig {
+                    starts: vec![model.num_k, 0],
+                    limits: vec![model.num_k * 4, embedding.num_i],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a1 = session.reshape(&a1, [3, model.num_k, embedding.num_i])?;
+
+            let a2 = session.slice(
+                &message,
+                SliceConfig {
+                    starts: vec![model.num_k * 4, 0],
+                    limits: vec![model.num_k * 9, embedding.num_i],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a2 = session.reshape(&a2, [5, model.num_k, embedding.num_i])?;
+
+            let a3 = session.slice(
+                &message,
+                SliceConfig {
+                    starts: vec![model.num_k * 9, 0],
+                    limits: vec![model.num_k * 16, embedding.num_i],
+                    strides: vec![1, 1],
+                },
+            )?;
+            let a3 = session.reshape(&a3, [7, model.num_k, embedding.num_i])?;
+
+            // ~+~+~+~
+
+            // b0 to b3: W_(k k~ η l) in the "Deep Dive" notebook (???)
+
+            let b0 = session.slice(
+                &layer.interaction_linear_weight,
+                SliceConfig {
+                    starts: vec![0],
+                    limits: vec![model.num_k * model.num_k],
+                    strides: vec![1],
+                },
+            )?;
+            let b0 = session.reshape(&b0, [model.num_k, model.num_k])?;
+
+            let b1 = session.slice(
+                &layer.interaction_linear_weight,
+                SliceConfig {
+                    starts: vec![model.num_k * model.num_k],
+                    limits: vec![model.num_k * model.num_k * 2],
+                    strides: vec![1],
+                },
+            )?;
+            let b1 = session.reshape(&b1, [model.num_k, model.num_k])?;
+
+            let b2 = session.slice(
+                &layer.interaction_linear_weight,
+                SliceConfig {
+                    starts: vec![model.num_k * model.num_k * 2],
+                    limits: vec![model.num_k * model.num_k * 3],
+                    strides: vec![1],
+                },
+            )?;
+            let b2 = session.reshape(&b2, [model.num_k, model.num_k])?;
+
+            let b3 = session.slice(
+                &layer.interaction_linear_weight,
+                SliceConfig {
+                    starts: vec![model.num_k * model.num_k * 3],
+                    limits: vec![model.num_k * model.num_k * 4],
+                    strides: vec![1],
+                },
+            )?;
+            let b3 = session.reshape(&b3, [model.num_k, model.num_k])?;
+
+            // =-=-=-=-=-=-=
+
+            let a0 = session.scale_real(&a0, 1.0 / (model.num_k as f64).sqrt())?; // [1, num_k, num_i]
+            let a1 = session.scale_real(&a1, 1.0 / (model.num_k as f64).sqrt())?; // [3, num_k, num_i]
+            let a2 = session.scale_real(&a2, 1.0 / (model.num_k as f64).sqrt())?; // [5, num_k, num_i]
+            let a3 = session.scale_real(&a3, 1.0 / (model.num_k as f64).sqrt())?; // [7, num_k, num_i]
+
+            // =-=-=-=-=-=-=
+
+            let x0 = session.einsum(&[&b0, &a0], "Kk,mki->mKi")?; // [1, num_k, num_i]
+            let x1 = session.einsum(&[&b1, &a1], "Kk,mki->mKi")?; // [3, num_k, num_i]
+            let x2 = session.einsum(&[&b2, &a2], "Kk,mki->mKi")?; // [5, num_k, num_i]
+            let x3 = session.einsum(&[&b3, &a3], "Kk,mki->mKi")?; // [7, num_k, num_i]
+
+            let y = session.concatenate(&[&x0, &x1, &x2, &x3], 0)?;
+
+            session.div(&y, &layer.avg_num_neighbors) // [16, num_k, num_i]
+        }
 
         /*
         // Why not reshape!
@@ -1730,6 +1853,9 @@ fn calculate_interaction(
 - “the paper”: <https://proceedings.neurips.cc/paper_files/paper/2022/file/4a36c3c51af11ed9f34615b81edb5bbc-Paper-Conference.pdf> (arXiv version https://arxiv.org/abs/2206.07697)
 - <https://github.com/e3nn/e3nn>
 */
+
+// Link I find useful:
+// https://molssi-ai.github.io/e3nn-course/notebooks/03b_tensor_products_e3nn.html
 
 #[cfg(test)]
 mod test {
