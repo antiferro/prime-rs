@@ -4,100 +4,79 @@ from argparse import ArgumentParser
 from pathlib import Path
 from warnings import catch_warnings
 
-from safetensors.torch import save_file
-
 with catch_warnings(action="ignore"):
-    from mace.calculators import mace_mp
+    from mace.calculators import mace_off, mace_mdp, mace_mp
 
 
-def _main() -> None:
-    parser = ArgumentParser()
-    parser.add_argument(
-        "model",
-        help=(
-            "The Path to the model to convert: "
-            "This converter accepts "
-            "what mace-torch’s function `mace.calculators.mace_mp` accepts "
-            "for argument `model`, such as “small”."
-        ),
-    )
-    parser.add_argument("output", type=Path, help="The path to write .safetensor to")
-    args = parser.parse_args()
+class Debug:
+    def __init__(self) -> None:
+        parser = ArgumentParser()
+        parser.add_argument("path", type=Path)
+        args = parser.parse_args()
 
-    with catch_warnings(action="ignore"):
-        calc = mace_mp(model=args.model, default_dtype="float64")
+        self._path = args.path
 
-    model = calc.models[0]
+    def run(self) -> None:
+        self._path.mkdir(exist_ok=True)
 
-    '''
-    print("parameters")
-    for name, tensor in sorted(model.named_parameters()):
-        zero_count = sum(a == 0 for a in tensor.flatten())
-        try:
-            zero_prop = zero_count / tensor.numel()
-        except ZeroDivisionError:
-            zero_prop = float("nan")
-        print(f"{name:64}{tensor.shape!r:32}{tensor.is_contiguous()!r:8}{zero_count:8} {zero_prop:.3}")
+        self._print_mp("small")
+        self._print_mp("medium")
+        self._print_mp("large")
 
-    print("buffers")
-    for name, tensor in sorted(model.named_buffers()):
-        zero_count = sum(a == 0 for a in tensor.flatten())
-        try:
-            zero_prop = zero_count / tensor.numel()
-        except ZeroDivisionError:
-            zero_prop = float("nan")
-        print(f"{name:64}{tensor.shape!r:32}{tensor.is_contiguous()!r:8}{zero_count:8} {zero_prop:.3}")
+        self._print_mp("small-0b")
+        self._print_mp("medium-0b")
 
-    small_calc = mace_mp(model="small", default_dtype="float64")
-    small_model = small_calc.models[0]
+        self._print_mp("small-0b2")
+        self._print_mp("medium-0b2")
+        self._print_mp("large-0b2")
 
-    print("parameters diff")
-    for name in sorted(
-        set(dict(model.named_parameters()).keys())
-        - set(dict(small_model.named_parameters()).keys())
-    ):
-        print(name)
+        self._print_mp("medium-0b3")
 
-    print("buffers diff")
-    for name in sorted(
-        set(dict(model.named_buffers()).keys())
-        - set(dict(small_model.named_buffers()).keys())
-    ):
-        print(name)
-    '''
+        self._print_mp("medium-mpa-0")
 
-    '''
-    tensor = dict(model.named_buffers())["products.0.symmetric_contractions.contractions.0.U_matrix_3"]
-    for i in range(16):
-        for j in range(16):
-            for k in range(16):
+        self._print_mp("small-omat-0")
+        self._print_mp("medium-omat-0")
+
+        self._print_mp("mace-matpes-pbe-0")
+        self._print_mp("mace-matpes-r2scan-0")
+
+        # mh-0: "Head keyword was not provided, [...]"
+        # mh-1: "Head keyword was not provided, [...]"
+
+        self._print_off("small")
+        self._print_off("medium")
+        self._print_off("large")
+
+    def _print_mp(self, model_name: str) -> None:
+        with catch_warnings(action="ignore"):
+            calc = mace_mp(model=model_name, default_dtype="float64")
+        model = calc.models[0]
+        self._print_model(f"mp_{model_name}", model)
+
+    def _print_off(self, model_name: str) -> None:
+        with catch_warnings(action="ignore"):
+            calc = mace_off(model=model_name, default_dtype="float64")
+        model = calc.models[0]
+        self._print_model(f"off_{model_name}", model)
+
+    def _print_model(self, file_name: str, model) -> None:
+        with open(self._path.joinpath(f"{file_name}_arch"), "w") as file:
+            print(model, file=file)
+
+        with open(self._path.joinpath(f"{file_name}_tens"), "w") as file:
+            print("# parameters", file=file)
+            for name, tensor in sorted(model.named_parameters()):
                 print(
-                    f"{i:2} {j:2} {k:2} "+ "".join(
-                        "\x1b[7m \x1b[27m" if tensor[i, j, k, l] else " " for l in range(23)
-                    )
+                    f"{name:64} {list(tensor.shape)!r:32} {tensor.is_contiguous()!r:5}",
+                    file=file,
                 )
-                # Highly sparse!
-    '''
-
-    '''
-    tensor = dict(model.named_buffers())["products.0.symmetric_contractions.contractions.0.U_matrix_2"]
-    for i in range(16):
-        for j in range(16):
-            print(
-                f"{i:2} {j:2} "+ "".join(
-                    "\x1b[7m \x1b[27m" if tensor[i, j, k] else " " for k in range(4)
+            print("# buffers", file=file)
+            for name, tensor in sorted(model.named_buffers()):
+                print(
+                    f"{name:64} {list(tensor.shape)!r:32} {tensor.is_contiguous()!r:5}",
+                    file=file,
                 )
-            )
-    '''
-
-    tensors = dict(model.named_parameters()) | dict(model.named_buffers())
-    tensors = {
-        key: tensor.contiguous() for (key, tensor) in tensors.items()
-    }
-    save_file(tensors, args.output)
-
-    print(f"Model converted successfully and saved to {args.output}.")
 
 
 if __name__ == "__main__":
-    _main()
+    Debug().run()
