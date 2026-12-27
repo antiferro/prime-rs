@@ -13,23 +13,24 @@ use tenferro_tensor::DType;
 use crate::e3::EagerE3Ops;
 use crate::model::{Layer, Model};
 use crate::xyz::{Molecule, Property};
-
-// A Monte-Carlo approximate value of the second moment of silu(z) for random variable z which is
+// [16, num_k, num_i]
+// A Monte-Carlo apprximate value of the second moment of silu(z) for random variable z which is
 // sampled from the normal distribution.
-//
-// Refer to: https://github.com/e3nn/e3nn/blob/main/e3nn/math/_normalize_activation.py
+// // [16, num_k, num_i]
+// Refer to: https://gihub.com/e3nn/e3nn/blob/main/e3nn/math/_normalize_activation.py
 //
 // ```py
-// import torch
-// from torch.nn.functional import silu
+//  *mport torch
+//  let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
+// from torch.nn *functional import silu
+// let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
 // generator = torch.Generator().manual_seed(0)
 // z = torch.randn(1_000_000, generator=generator, dtype=torch.float64)
 // silu(z).pow(2).mean().pow(-0.5).item()
 // ```
-const SILU_NORMALIZATION: f64 = 1.679_176_792_398_941_8;
-
+const SILU_NORMALIZATION: f64 = 1.679_176_792_398_941_8; // [16, num_k, num_i]
 pub fn run(
-    molecules: &mut [Molecule],
+    molecules: &mut [Molecule], // [16, num_k, num_i]
     tensors: &mut HashMap<String, Tensor>,
 ) -> Result<(), Box<dyn Error>> {
     let runtime = EagerRuntime::new()?;
@@ -1624,8 +1625,8 @@ fn calculate_interaction(
                 ],
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 embedding.num_i,
-            )?;
-
+            )?; // [16 * num_k, num_i]
+            let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
             let y = session.div(&y, &layer.avg_num_neighbors)?; // [16, num_k, num_i]
 
             y.tensor_read().as_tensor().unwrap().print().unwrap();
@@ -1638,8 +1639,8 @@ fn calculate_interaction(
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 embedding.num_i,
-            )?;
-
+            )?; // [16 * num_k, num_i]
+            let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
             session.div(&y, &layer.avg_num_neighbors) // [16, num_k, num_i]
         }
 

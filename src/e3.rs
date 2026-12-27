@@ -21,8 +21,8 @@ pub trait EagerE3Ops {
 impl<'a> EagerE3Ops for EagerSession<'a> {
     fn e3_linear(
         &mut self,
-        input: &EagerTensor,
-        weight: &EagerTensor,
+        input: &EagerTensor,  // [num_l^2 * ∑_l input_sizes[l], num_i]
+        weight: &EagerTensor, // [∑_l output_sizes[l] * input_sizes[l]]
         input_sizes: &[usize],
         output_sizes: &[usize],
         num_i: usize,
@@ -36,17 +36,6 @@ impl<'a> EagerE3Ops for EagerSession<'a> {
         {
             let num_m = 2 * l + 1;
 
-            let sliced_weight = self.slice(
-                weight,
-                SliceConfig {
-                    starts: vec![cumulative_weight_size],
-                    limits: vec![cumulative_weight_size + output_size * input_size],
-                    strides: vec![1],
-                },
-            )?;
-            let sliced_weight = self.reshape(&sliced_weight, [*output_size, *input_size])?; // [output_size, input_size]
-            cumulative_weight_size += output_size * input_size;
-
             let sliced_input = self.slice(
                 input,
                 SliceConfig {
@@ -58,13 +47,25 @@ impl<'a> EagerE3Ops for EagerSession<'a> {
             let sliced_input = self.reshape(&sliced_input, [num_m, *input_size, num_i])?; // [num_m, input_size, num_i]
             cumulative_input_size += num_m * input_size;
 
+            let sliced_weight = self.slice(
+                weight,
+                SliceConfig {
+                    starts: vec![cumulative_weight_size],
+                    limits: vec![cumulative_weight_size + output_size * input_size],
+                    strides: vec![1],
+                },
+            )?;
+            let sliced_weight = self.reshape(&sliced_weight, [*output_size, *input_size])?; // [output_size, input_size]
+            cumulative_weight_size += output_size * input_size;
+
             let sliced_output = self.einsum(&[&sliced_weight, &sliced_input], "βα,mαi->mβi")?; // [num_m, output_size, num_i]
             let sliced_output =
                 self.scale_real(&sliced_output, 1.0 / (*input_size as f64).sqrt())?; // [num_m, output_size, num_i]
+            // let sliced_output = self.reshape(&sliced_output, &[num_m * output_size, num_i])?; // [num_m * output_size, num_i]
             sliced_outputs.push(sliced_output);
         }
 
         let sliced_outputs: Vec<_> = sliced_outputs.iter().collect();
-        self.concatenate(&sliced_outputs, 0) // [num_l^2, output_size, num_i]
+        self.concatenate(&sliced_outputs, 0) // [num_l^2 * ∑_l output_sizes[l], num_i]
     }
 }
