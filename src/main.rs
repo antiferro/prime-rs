@@ -1,3 +1,4 @@
+mod e3;
 mod mace;
 mod model;
 mod xyz;
