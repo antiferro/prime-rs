@@ -3,7 +3,6 @@ use std::error::Error;
 use std::iter::zip;
 use std::sync::Arc;
 
-use antiferro_pretty::Pretty;
 use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EagerEinsumOps;
@@ -14,7 +13,7 @@ use crate::e3::EagerE3Ops;
 use crate::model::{Layer, Model};
 use crate::xyz::{Molecule, Property};
 
-macro_rules! tshow {
+macro_rules! _tshow {
     ($tensor:ident) => {
         println!("{} {}", line!(), stringify!($tensor));
         $tensor.tensor_read().as_tensor().unwrap().print().unwrap();
@@ -605,39 +604,42 @@ fn evaluate(
     // E^(1)_i before applying scale-shift
     // mace.modules.blocks.LinearReadoutBlock
     let node_inter_es = &runtime.with_eager_session(engine, |session| {
-        let weight = &model.readouts_0_linear_weight; // [num_k]
-        let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k]
-
-        // h_k00
-        let x = session.slice(
+        let x = session.e3_linear(
             &node_feats_list[0],
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![model.num_k, embedding.num_i],
-                strides: vec![1, 1],
-            },
-        )?; // [num_k, num_i]
+            &model.readouts_0_linear_weight,
+            &[model.num_k, model.num_k], // TODO: It's actually &[model.num_k] for MACE-MP-0a, though the result is the same.
+            &[1],
+            embedding.num_i,
+        )?; // [1, num_i]
 
-        session.einsum(&[weight, &x], "k,ki->i") // [num_i]
+        session.reshape(&x, [embedding.num_i]) // [num_i]
     })?;
-    // OK (medium) 2026-12-28
 
     // E^(2)_i before applying scale-shift
     // mace.modules.blocks.NonLinearReadoutBlock
     let node_inter_es = &runtime.with_eager_session(engine, |session| {
-        let weight = &model.readouts_1_linear_1_weight; // [16*num_k]
-        let weight = &session.reshape(weight, [16, model.num_k])?; // [16, num_k]
-        let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [16, num_k]
-        let x = &session.einsum(&[weight, &node_feats_list[1]], "vk,ki->vi")?; // [16, num_i]
+        let x = session.e3_linear(
+            &node_feats_list[1],
+            &model.readouts_1_linear_1_weight,
+            &[model.num_k],
+            &[16],
+            embedding.num_i,
+        )?;
 
-        let x = &session.silu(x)?; // [16, num_i]
-        let x = &session.scale_real(x, SILU_NORMALIZATION)?; // [16, num_i]
+        let x = session.silu(&x)?; // [16, num_i]
+        let x = session.scale_real(&x, SILU_NORMALIZATION)?; // [16, num_i]
 
-        let weight = &model.readouts_1_linear_2_weight; // [16]
-        let weight = &session.scale_real(weight, 1.0 / (16.0f64).sqrt())?; // [16]
-        let x = &session.einsum(&[weight, x], "v,vi->i")?; // [num_i]
+        let x = session.e3_linear(
+            &x,
+            &model.readouts_1_linear_2_weight,
+            &[16],
+            &[1],
+            embedding.num_i,
+        )?; // [1, num_i]
 
-        session.add(node_inter_es, x)
+        let x = session.reshape(&x, [embedding.num_i])?; // [num_i]
+
+        session.add(node_inter_es, &x)
     })?;
 
     // E^(1)_i + E^(2)_i in the paper
@@ -891,88 +893,23 @@ fn calculate_product(
 
         // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
 
-        /*
-        e_node_feats
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .print()
-            .unwrap();
-        e_sc.tensor_read().as_tensor().unwrap().print().unwrap();
-        layer
-            .product_linear_weight
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .print()
-            .unwrap();
-        e_sc.tensor_read().as_tensor().unwrap().print().unwrap();
-        */
-
         if e_node_feats.shape()[0] == model.num_k {
-            let weight = &layer.product_linear_weight; // [num_k*num_k]
-            let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
-            let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
-
-            // The first term of the right hand side of Eq. (12) in the paper
-            let result = session.einsum(&[weight, &e_node_feats], "Kk,ki->Ki")?; // [num_k, num_i]
-
+            let result = session.e3_linear(
+                &e_node_feats,
+                &layer.product_linear_weight,
+                &[model.num_k],
+                &[model.num_k],
+                embedding.num_i,
+            )?;
             session.add(&result, e_sc) // [num_k, num_i]
         } else if e_node_feats.shape()[0] == 4 * model.num_k {
-            let weight = &layer.product_linear_weight; // [num_k*num_k*2]
-
-            let weight1 = &session.slice(
-                weight,
-                SliceConfig {
-                    starts: vec![0],
-                    limits: vec![model.num_k * model.num_k],
-                    strides: vec![1],
-                },
-            )?; // [num_k*num_k]
-            let weight1 = &session.reshape(weight1, [model.num_k, model.num_k])?; // [num_k, num_k]
-            let weight1 = &session.scale_real(weight1, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
-
-            let weight2 = &session.slice(
-                weight,
-                SliceConfig {
-                    starts: vec![model.num_k * model.num_k],
-                    limits: vec![model.num_k * model.num_k * 2],
-                    strides: vec![1],
-                },
-            )?; // [num_k*num_k]
-            let weight2 = &session.reshape(weight2, [model.num_k, model.num_k])?; // [num_k, num_k]
-            let weight2 = &session.scale_real(weight2, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
-
-            // TODO: e_node_feats will be sliced evetually so
-            // the concatenate above is meaningless
-
-            let e_node_feats1 = &session.slice(
+            let result = session.e3_linear(
                 &e_node_feats,
-                SliceConfig {
-                    starts: vec![0, 0],
-                    limits: vec![model.num_k, embedding.num_i],
-                    strides: vec![1, 1],
-                },
+                &layer.product_linear_weight,
+                &[model.num_k, model.num_k],
+                &[model.num_k, model.num_k],
+                embedding.num_i,
             )?;
-
-            let e_node_feats2 = &session.slice(
-                &e_node_feats,
-                SliceConfig {
-                    starts: vec![model.num_k, 0],
-                    limits: vec![4 * model.num_k, embedding.num_i],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let e_node_feats2 =
-                &session.reshape(e_node_feats2, [3, model.num_k, embedding.num_i])?;
-
-            let result1 = session.einsum(&[weight1, e_node_feats1], "Kk,ki->Ki")?; // [num_k, num_i]
-
-            let result2 = session.einsum(&[weight2, e_node_feats2], "Kk,mki->mKi")?; // [3, num_k, num_i]
-            let result2 = session.reshape(&result2, [3 * model.num_k, embedding.num_i])?; // [3*num_k, num_i]
-
-            let result = session.concatenate(&[&result1, &result2], 0)?; // [4*num_k, num_i]
-            // OK (medium)
 
             let zero = Tensor::zeros(DType::F64, vec![3 * model.num_k, embedding.num_i])?;
             let zero = &session.constant_from(zero)?;
@@ -1020,15 +957,6 @@ fn calculate_sc(
             },
         )?; // [num_k, num_i, num_k]
 
-        /*
-        e_node_feats
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .print()
-            .unwrap();
-        */
-
         let e_node_feats = &session.slice(
             e_node_feats,
             SliceConfig {
@@ -1059,67 +987,26 @@ fn calculate_interaction(
 
         let e_node_feats =
             if weight.tensor_read().as_tensor().unwrap().shape()[0] == model.num_k * model.num_k {
-                let weight = &session.reshape(weight, [model.num_k, model.num_k])?; // [num_k, num_k]
-                let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_i]
-
-                session.einsum(&[weight, e_node_feats], "Kk,ki->Ki")? // [num_k, num_i]
+                session.e3_linear(
+                    e_node_feats,
+                    weight,
+                    &[model.num_k],
+                    &[model.num_k],
+                    embedding.num_i,
+                )? // [num_k×0o, num_i]
             } else if weight.tensor_read().as_tensor().unwrap().shape()[0]
                 == 2 * model.num_k * model.num_k
             {
-                let weight1 = &session.slice(
-                    weight,
-                    SliceConfig {
-                        starts: vec![0],
-                        limits: vec![model.num_k * model.num_k],
-                        strides: vec![1],
-                    },
-                )?; // [num_k*num_k]
-                let weight1 = &session.reshape(weight1, [model.num_k, model.num_k])?; // [num_k, num_k]
-                let weight1 = &session.scale_real(weight1, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
-
-                let weight2 = &session.slice(
-                    weight,
-                    SliceConfig {
-                        starts: vec![model.num_k * model.num_k],
-                        limits: vec![model.num_k * model.num_k * 2],
-                        strides: vec![1],
-                    },
-                )?; // [num_k*num_k]
-                let weight2 = &session.reshape(weight2, [model.num_k, model.num_k])?; // [num_k, num_k]
-                let weight2 = &session.scale_real(weight2, 1.0 / (model.num_k as f64).sqrt())?; // [num_k, num_k]
-
-                let e_node_feats1 = &session.slice(
+                session.e3_linear(
                     e_node_feats,
-                    SliceConfig {
-                        starts: vec![0, 0],
-                        limits: vec![model.num_k, embedding.num_i],
-                        strides: vec![1, 1],
-                    },
-                )?;
-
-                let e_node_feats2 = &session.slice(
-                    e_node_feats,
-                    SliceConfig {
-                        starts: vec![model.num_k, 0],
-                        limits: vec![4 * model.num_k, embedding.num_i],
-                        strides: vec![1, 1],
-                    },
-                )?;
-                let e_node_feats2 =
-                    &session.reshape(e_node_feats2, [3, model.num_k, embedding.num_i])?;
-
-                let result1 = session.einsum(&[weight1, e_node_feats1], "Kk,ki->Ki")?; // [num_k, num_i]
-
-                let result2 = session.einsum(&[weight2, e_node_feats2], "Kk,mki->mKi")?; // [3, num_k, num_i]
-                let result2 = session.reshape(&result2, [3 * model.num_k, embedding.num_i])?; // [3*num_k, num_i]
-
-                session.concatenate(&[&result1, &result2], 0)? // [4*num_k, num_i]
+                    weight,
+                    &[model.num_k, model.num_k],
+                    &[model.num_k, model.num_k],
+                    embedding.num_i,
+                )? // [num_k×0o⊕num_k×1e, num_i]
             } else {
                 panic!();
             };
-        // 2nd layer OK (medium)
-
-        // e_node_feats.tensor_read().as_tensor().unwrap().print().unwrap();
 
         // The sum over tilde-k in Eq. (8) in the paper
         // h_tilde in the notebook
@@ -1611,7 +1498,7 @@ fn calculate_interaction(
 
         // self.linear(message) / self.avg_num_neighbors
         let message = if message.tensor_read().as_tensor().unwrap().shape()[0] == 40 * model.num_k {
-            let y = session.e3_linear(
+            session.e3_linear(
                 &message,
                 &layer.interaction_linear_weight,
                 &[
@@ -1622,20 +1509,18 @@ fn calculate_interaction(
                 ],
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 embedding.num_i,
-            )?; // [16 * num_k, num_i]
-            // let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
-            session.div(&y, &layer.avg_num_neighbors)? // [16, num_k, num_i]
+            )? // [128×0e⊕128×1o⊕128×2e⊕128×3o, num_i]
         } else {
-            let y = session.e3_linear(
+            session.e3_linear(
                 &message,
                 &layer.interaction_linear_weight,
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 embedding.num_i,
-            )?; // [16 * num_k, num_i]
-            // let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
-            session.div(&y, &layer.avg_num_neighbors)? // [16, num_k, num_i]
+            )? // [128×0e⊕128×1o⊕128×2e⊕128×3o, num_i]
         };
+
+        let message = session.div(&message, &layer.avg_num_neighbors)?; // [16, num_k, num_i]
 
         // Revived from commit 3f5b7d9
         // my rust port of `mace.modules.reshape_irreps`

@@ -5,10 +5,15 @@ use tenferro_einsum::EagerEinsumOps;
 use tenferro_runtime::SliceConfig;
 
 pub trait EagerE3Ops {
-    // Example:
-    // `input_sizes: &[256, 384, 384, 256], output_sizes: &[128, 128, 128, 128]`
-    // corresponds to `e3nn.o3.Linear` with
-    // `256x0e+384x1o+384x2e+256x3o -> 128x0e+128x1o+128x2e+128x3o`.
+    /// Performs subset of `e3nn.o3.Linear`.
+    /// Supports only the irreps with parities of spherical harmonics (`0e`, `1o`, `2e`, `3o`, …).
+    ///
+    /// ### Example
+    ///
+    /// - `256x0e+384x1o+384x2e+256x3o -> 128x0e+128x1o+128x2e+128x3o` in e3nn:
+    ///   `input_sizes: &[256, 384, 384, 256], output_sizes: &[128, 128, 128, 128]`
+    /// - `128x0e+128x1o -> 1x0e` in e3nn:
+    ///   `input_sizes: &[128, 128], output_sizes: &[1]`
     fn e3_linear(
         &mut self,
         input: &EagerTensor,
@@ -61,7 +66,7 @@ impl<'a> EagerE3Ops for EagerSession<'a> {
             let sliced_output = self.einsum(&[&sliced_weight, &sliced_input], "βα,mαi->mβi")?; // [num_m, output_size, num_i]
             let sliced_output =
                 self.scale_real(&sliced_output, 1.0 / (*input_size as f64).sqrt())?; // [num_m, output_size, num_i]
-            let sliced_output = self.reshape(&sliced_output, &[num_m * output_size, num_i])?; // [num_m * output_size, num_i]
+            let sliced_output = self.reshape(&sliced_output, [num_m * output_size, num_i])?; // [num_m * output_size, num_i]
             sliced_outputs.push(sliced_output);
         }
 
