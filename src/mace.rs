@@ -620,8 +620,8 @@ fn evaluate(
         let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [16, num_k]
         let x = &session.einsum(&[weight, &node_feats_list[1]], "vk,ki->vi")?; // [16, num_i]
 
-        let x = &session.silu(&x)?; // [16, num_i]
-        let x = &session.scale_real(&x, SILU_NORMALIZATION)?; // [16, num_i]
+        let x = &session.silu(x)?; // [16, num_i]
+        let x = &session.scale_real(x, SILU_NORMALIZATION)?; // [16, num_i]
 
         let weight = &model.readouts_1_linear_2_weight; // [16]
         let weight = &session.scale_real(weight, 1.0 / (16.0f64).sqrt())?; // [16]
@@ -791,86 +791,81 @@ fn calculate_product(
         // e_node_feats.tensor_read().as_tensor().unwrap().print().unwrap();
         // std::process::exit(1);
 
-        let e_node_feats = if layer
-            .symmetric_contractions_contractions_1_weights_max
-            .is_some()
-        {
-            // The ν=3 term in the paper
-            let weight = &layer
-                .symmetric_contractions_contractions_1_weights_max
-                .as_ref()
-                .unwrap(); // [num_k, 51, num_z]
-            let weight = &session.gather(
-                weight,
-                &embedding.to_z,
-                GatherConfig {
-                    offset_dims: vec![0, 1],
-                    collapsed_slice_dims: vec![2],
-                    start_index_map: vec![2],
-                    index_vector_dim: 1,
-                    slice_sizes: vec![model.num_k, 51, 1],
-                },
-            )?; // [num_k, 51, num_i]
-            let u_matrix = &layer
-                .symmetric_contractions_contractions_1_u_matrix_3
-                .as_ref()
-                .unwrap(); // [51, 16, 16, 16, 3]
-            let out = session.einsum(&[weight, u_matrix], "kηi,ηαβγm->αβγmki")?; // [16, 16, 16, 3, num_k, num_i]
-            let out = session.einsum(&[e_node_feats, &out], "αki,αβγmki->βγmki")?; // [16, 16, 3, num_k, num_i]
+        let e_node_feats =
+            if let Some(weights_max) = &layer.symmetric_contractions_contractions_1_weights_max {
+                // The ν=3 term in the paper
+                let weight = &weights_max; // [num_k, 51, num_z]
+                let weight = &session.gather(
+                    weight,
+                    &embedding.to_z,
+                    GatherConfig {
+                        offset_dims: vec![0, 1],
+                        collapsed_slice_dims: vec![2],
+                        start_index_map: vec![2],
+                        index_vector_dim: 1,
+                        slice_sizes: vec![model.num_k, 51, 1],
+                    },
+                )?; // [num_k, 51, num_i]
+                let u_matrix = &layer
+                    .symmetric_contractions_contractions_1_u_matrix_3
+                    .as_ref()
+                    .unwrap(); // [51, 16, 16, 16, 3]
+                let out = session.einsum(&[weight, u_matrix], "kηi,ηαβγm->αβγmki")?; // [16, 16, 16, 3, num_k, num_i]
+                let out = session.einsum(&[e_node_feats, &out], "αki,αβγmki->βγmki")?; // [16, 16, 3, num_k, num_i]
 
-            // The ν=2 term in the paper
-            let weight = &layer
-                .symmetric_contractions_contractions_1_weights_0
-                .as_ref()
-                .unwrap(); // [num_k, 6, num_z]
-            let weight = &session.gather(
-                weight,
-                &embedding.to_z,
-                GatherConfig {
-                    offset_dims: vec![0, 1],
-                    collapsed_slice_dims: vec![2],
-                    start_index_map: vec![2],
-                    index_vector_dim: 1,
-                    slice_sizes: vec![model.num_k, 6, 1],
-                },
-            )?; // [num_k, 6, num_i]
-            let u_matrix = &layer
-                .symmetric_contractions_contractions_1_u_matrix_2
-                .as_ref()
-                .unwrap(); // [6, 16, 16, 3]
-            let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηαβm->αβmki")?; // [16, 16, 3, num_k, num_i]
-            let out = session.add(&out, &c_tensor)?; // [16, 16, 3, num_k, num_i]
-            let out = session.einsum(&[e_node_feats, &out], "αki,αβmki->βmki")?; // [16, 3, num_k, num_i]
+                // The ν=2 term in the paper
+                let weight = &layer
+                    .symmetric_contractions_contractions_1_weights_0
+                    .as_ref()
+                    .unwrap(); // [num_k, 6, num_z]
+                let weight = &session.gather(
+                    weight,
+                    &embedding.to_z,
+                    GatherConfig {
+                        offset_dims: vec![0, 1],
+                        collapsed_slice_dims: vec![2],
+                        start_index_map: vec![2],
+                        index_vector_dim: 1,
+                        slice_sizes: vec![model.num_k, 6, 1],
+                    },
+                )?; // [num_k, 6, num_i]
+                let u_matrix = &layer
+                    .symmetric_contractions_contractions_1_u_matrix_2
+                    .as_ref()
+                    .unwrap(); // [6, 16, 16, 3]
+                let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηαβm->αβmki")?; // [16, 16, 3, num_k, num_i]
+                let out = session.add(&out, &c_tensor)?; // [16, 16, 3, num_k, num_i]
+                let out = session.einsum(&[e_node_feats, &out], "αki,αβmki->βmki")?; // [16, 3, num_k, num_i]
 
-            // The ν=1 term in the paper
-            let weight = &layer
-                .symmetric_contractions_contractions_1_weights_1
-                .as_ref()
-                .unwrap(); // [num_k, 1, num_z]
-            let weight = &session.gather(
-                weight,
-                &embedding.to_z,
-                GatherConfig {
-                    offset_dims: vec![0, 1],
-                    collapsed_slice_dims: vec![2],
-                    start_index_map: vec![2],
-                    index_vector_dim: 1,
-                    slice_sizes: vec![model.num_k, 1, 1],
-                },
-            )?; // [num_k, 1, num_i]
-            let u_matrix = &layer
-                .symmetric_contractions_contractions_1_u_matrix_1
-                .as_ref()
-                .unwrap(); // [1, 16, 3]
-            let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηαm->αmki")?; // [16, 3, num_k, num_i]
-            let out = session.add(&out, &c_tensor)?; // [16, 3, num_k, num_i]
-            let out = session.einsum(&[e_node_feats, &out], "αki,αmki->mki")?; // [3, num_k, num_i]
-            let out3 = session.reshape(&out, [3 * model.num_k, embedding.num_i])?; // [3*num_k, num_i]
+                // The ν=1 term in the paper
+                let weight = &layer
+                    .symmetric_contractions_contractions_1_weights_1
+                    .as_ref()
+                    .unwrap(); // [num_k, 1, num_z]
+                let weight = &session.gather(
+                    weight,
+                    &embedding.to_z,
+                    GatherConfig {
+                        offset_dims: vec![0, 1],
+                        collapsed_slice_dims: vec![2],
+                        start_index_map: vec![2],
+                        index_vector_dim: 1,
+                        slice_sizes: vec![model.num_k, 1, 1],
+                    },
+                )?; // [num_k, 1, num_i]
+                let u_matrix = &layer
+                    .symmetric_contractions_contractions_1_u_matrix_1
+                    .as_ref()
+                    .unwrap(); // [1, 16, 3]
+                let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηαm->αmki")?; // [16, 3, num_k, num_i]
+                let out = session.add(&out, &c_tensor)?; // [16, 3, num_k, num_i]
+                let out = session.einsum(&[e_node_feats, &out], "αki,αmki->mki")?; // [3, num_k, num_i]
+                let out3 = session.reshape(&out, [3 * model.num_k, embedding.num_i])?; // [3*num_k, num_i]
 
-            session.concatenate(&[&out1, &out3], 0)? // [4*num_k, num_i]
-        } else {
-            out1 // [num_k, num_i]
-        };
+                session.concatenate(&[&out1, &out3], 0)? // [4*num_k, num_i]
+            } else {
+                out1 // [num_k, num_i]
+            };
 
         // 23, 4, 1? => probably numbers of clebsch-gordan coefficients. TODO
         // 1 + 2*2 + 3*3 + 3*3 = 23
@@ -1275,10 +1270,10 @@ fn calculate_interaction(
                 slice!(vec![model.num_k, 0], vec![4 * model.num_k, embedding.num_e]),
             )?; // [3 * num_k, num_e]
 
-            let h_tilde_0 = &session.reshape(h_tilde_0, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e] // ? 128x0e
-            let h_tilde_1 = &session.reshape(h_tilde_1, &[3, model.num_k, embedding.num_e])?; // [3, num_k, num_e] // ? 128x1o
+            let h_tilde_0 = &session.reshape(h_tilde_0, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e] // ? 128x0e
+            let h_tilde_1 = &session.reshape(h_tilde_1, [3, model.num_k, embedding.num_e])?; // [3, num_k, num_e] // ? 128x1o
 
-            let h_tilde_0_ = &session.reshape(h_tilde_0, &[model.num_k, embedding.num_e])?; // [num_k, num_e]
+            let h_tilde_0_ = &session.reshape(h_tilde_0, [model.num_k, embedding.num_e])?; // [num_k, num_e]
 
             let edge_attrs = &embedding.edge_attrs; // [16, num_e] // ~ x2
 
@@ -1287,10 +1282,10 @@ fn calculate_interaction(
             let a2 = &session.slice(edge_attrs, slice!(vec![4, 0], vec![9, embedding.num_e]))?; // [5, num_e] // ? 1x2e
             let a3 = &session.slice(edge_attrs, slice!(vec![9, 0], vec![16, embedding.num_e]))?; // [7, num_e] // ? 1x3o
 
-            let a0_ = &session.reshape(&a0, &[1, 1, embedding.num_e])?; // [1, 1, num_e]
-            let a1_ = &session.reshape(&a1, &[3, 1, embedding.num_e])?; // [3, 1, num_e]
-            let a2_ = &session.reshape(&a2, &[5, 1, embedding.num_e])?; // [5, 1, num_e]
-            let a3_ = &session.reshape(&a3, &[7, 1, embedding.num_e])?; // [7, 1, num_e]
+            let _a0_ = &session.reshape(a0, [1, 1, embedding.num_e])?; // [1, 1, num_e]
+            let a1_ = &session.reshape(a1, [3, 1, embedding.num_e])?; // [3, 1, num_e]
+            let a2_ = &session.reshape(a2, [5, 1, embedding.num_e])?; // [5, 1, num_e]
+            let a3_ = &session.reshape(a3, [7, 1, embedding.num_e])?; // [7, 1, num_e]
 
             let e_tp_weights = &e_tp_weights; // [10*num_k, num_e] // ~ w
 
@@ -1359,20 +1354,19 @@ fn calculate_interaction(
                 ),
             )?; // [num_k, num_e]
 
-            let b0_ = &session.reshape(&b0, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b1_ = &session.reshape(&b1, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b2_ = &session.reshape(&b2, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b3_ = &session.reshape(&b3, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b4_ = &session.reshape(&b4, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b5_ = &session.reshape(&b5, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b6_ = &session.reshape(&b6, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b7_ = &session.reshape(&b7, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b8_ = &session.reshape(&b8, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b9_ = &session.reshape(&b9, &[1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let _b0_ = &session.reshape(b0, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let _b1_ = &session.reshape(b1, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b2_ = &session.reshape(b2, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b3_ = &session.reshape(b3, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b4_ = &session.reshape(b4, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b5_ = &session.reshape(b5, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b6_ = &session.reshape(b6, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b7_ = &session.reshape(b7, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b8_ = &session.reshape(b8, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            let b9_ = &session.reshape(b9, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
 
             // ? 128x0e x 1x0e -> 128x0e
             let c0 = &session.einsum(&[h_tilde_0, b0, a0], "mke,ke,Me->ke")?;
-            let aaa = &session.scale_real(c0, 1.0)?;
 
             // ? 128x1o x 1x1o -> 128x0e
             let a1 = &session.scale_real(a1, 1.0 / (3.0f64).sqrt())?;
@@ -1382,45 +1376,45 @@ fn calculate_interaction(
             // ? 128x0e x 1x1o -> 128x1o
             let c2 = &session.einsum(&[h_tilde_0_, b2_], "ac,bac->bac")?;
             let c2 = &session.einsum(&[c2, a1_], "cbd,acd->abd")?;
-            let c2 = &session.reshape(c2, &[3 * model.num_k, embedding.num_e])?;
+            let c2 = &session.reshape(c2, [3 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x0e -> 128x1o
             let c3 = &session.einsum(&[a0, b3_], "bc,bac->ac")?;
             let c3 = &session.einsum(&[c3, h_tilde_1], "bc,abc->abc")?;
-            let c3 = &session.reshape(c3, &[3 * model.num_k, embedding.num_e])?;
+            let c3 = &session.reshape(c3, [3 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x2e -> 128x1o
             let c4_ = &session.einsum(&[a2_, h_tilde_1], "bde,ace->badce")?;
             let c4 = &session.einsum(&[c4_, w3j_1_2_1], "abCDE,Fab->FCDE")?;
             let c4 = &session.einsum(&[c4, b4_], "acbd,cbd->abd")?;
-            let c4 = &session.reshape(c4, &[3 * model.num_k, embedding.num_e])?;
+            let c4 = &session.reshape(c4, [3 * model.num_k, embedding.num_e])?;
 
             // ? 128x0e x 1x2e -> 128x2e
             let c5 = &session.einsum(&[h_tilde_0_, b5_], "ac,bac->bac")?;
             let c5 = &session.einsum(&[c5, a2_], "cbd,acd->abd")?;
-            let c5 = &session.reshape(c5, &[5 * model.num_k, embedding.num_e])?;
+            let c5 = &session.reshape(c5, [5 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x1o -> 128x2e
             let c6 = &session.einsum(&[h_tilde_1, b6_], "abd,cbd->cabd")?;
             let c6_ = &session.einsum(&[a1_, w3j_1_1_2], "aBC,DaF->DFBC")?;
             let c6 = &session.einsum(&[c6_, c6], "bade,dace->bce")?;
-            let c6 = &session.reshape(c6, &[5 * model.num_k, embedding.num_e])?;
+            let c6 = &session.reshape(c6, [5 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x3o -> 128x2e
             let c7 = &session.einsum(&[h_tilde_1, b7_], "abd,cbd->cabd")?;
             let c7_ = &session.einsum(&[a3_, w3j_1_3_2], "aBC,DaF->DFBC")?;
             let c7 = &session.einsum(&[c7_, c7], "bade,dace->bce")?;
-            let c7 = &session.reshape(c7, &[5 * model.num_k, embedding.num_e])?;
+            let c7 = &session.reshape(c7, [5 * model.num_k, embedding.num_e])?;
 
             // ? 128x0e x 1x3o -> 128x3o
             let c8 = &session.einsum(&[h_tilde_0_, b8_], "ac,bac->bac")?;
             let c8 = &session.einsum(&[c8, a3_], "cbd,acd->abd")?;
-            let c8 = &session.reshape(c8, &[7 * model.num_k, embedding.num_e])?;
+            let c8 = &session.reshape(c8, [7 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x2e -> 128x3o
             let c9 = &session.einsum(&[c4_, w3j_1_2_3], "abCDE,Fab->FCDE")?;
             let c9 = &session.einsum(&[c9, b9_], "acbd,cbd->abd")?;
-            let c9 = &session.reshape(c9, &[7 * model.num_k, embedding.num_e])?;
+            let c9 = &session.reshape(c9, [7 * model.num_k, embedding.num_e])?;
 
             // Observations
             // - `bx` is used only once for `cx` (x = 0, ..., 9)
