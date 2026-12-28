@@ -1749,4 +1749,9 @@ mod test {
     fn test_mp_medium() {
         test_mp("medium");
     }
+
+    #[test]
+    fn test_mp_large() {
+        test_mp("large");
+    }
 }

@@ -26,6 +26,7 @@ def _main() -> None:
 
     _generate_oracle_mp("small")
     _generate_oracle_mp("medium")
+    _generate_oracle_mp("large")
 
 
 def _generate_oracle_mp(name: str) -> None:
