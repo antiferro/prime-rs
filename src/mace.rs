@@ -1696,7 +1696,7 @@ mod test {
             return;
         }
 
-        let mut tensors =
+        let (mut tensors, _) =
             load_safetensors_permuted(&path.join(format!("mp-{name}.safetensors"))).unwrap();
         let mut molecules = read_xyz_file(&path.join(format!("mp-{name}.xyz"))).unwrap();
 

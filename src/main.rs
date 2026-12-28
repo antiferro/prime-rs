@@ -37,7 +37,7 @@ fn main() {
     let input_path = Path::new(&args[2]);
     let output_path = Path::new(&args[3]);
 
-    let mut tensors = load_safetensors_permuted(model_path).unwrap_or_else(|err| {
+    let (mut tensors, _) = load_safetensors_permuted(model_path).unwrap_or_else(|err| {
         eprintln!(
             "Sorry, an error occured while reading from {}.",
             model_path.to_string_lossy()
