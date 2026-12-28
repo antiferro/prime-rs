@@ -1,4 +1,5 @@
 mod e3;
+mod embedding;
 mod mace;
 mod model;
 mod xyz;
