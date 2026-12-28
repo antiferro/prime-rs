@@ -1170,7 +1170,7 @@ fn calculate_interaction(
             let h_tilde_0 = &session.reshape(h_tilde_0, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e] // ? 128x0e
             let h_tilde_1 = &session.reshape(h_tilde_1, [3, model.num_k, embedding.num_e])?; // [3, num_k, num_e] // ? 128x1o
 
-            let h_tilde_0_ = &session.reshape(h_tilde_0, [model.num_k, embedding.num_e])?; // [num_k, num_e]
+            // let h_tilde_0_ = &session.reshape(h_tilde_0, [model.num_k, embedding.num_e])?; // [num_k, num_e]
 
             let edge_attrs = &embedding.edge_attrs; // [16, num_e] // ~ x2
 
@@ -1179,10 +1179,10 @@ fn calculate_interaction(
             let a2 = &session.slice(edge_attrs, slice!(vec![4, 0], vec![9, embedding.num_e]))?; // [5, num_e] // ? 1x2e
             let a3 = &session.slice(edge_attrs, slice!(vec![9, 0], vec![16, embedding.num_e]))?; // [7, num_e] // ? 1x3o
 
-            let _a0_ = &session.reshape(a0, [1, 1, embedding.num_e])?; // [1, 1, num_e]
-            let a1_ = &session.reshape(a1, [3, 1, embedding.num_e])?; // [3, 1, num_e]
-            let a2_ = &session.reshape(a2, [5, 1, embedding.num_e])?; // [5, 1, num_e]
-            let a3_ = &session.reshape(a3, [7, 1, embedding.num_e])?; // [7, 1, num_e]
+            // let _a0_ = &session.reshape(a0, [1, 1, embedding.num_e])?; // [1, 1, num_e]
+            // let a1_ = &session.reshape(a1, [3, 1, embedding.num_e])?; // [3, 1, num_e]
+            // let a2_ = &session.reshape(a2, [5, 1, embedding.num_e])?; // [5, 1, num_e]
+            // let a3_ = &session.reshape(a3, [7, 1, embedding.num_e])?; // [7, 1, num_e]
 
             let e_tp_weights = &e_tp_weights; // [10*num_k, num_e] // ~ w
 
@@ -1251,39 +1251,40 @@ fn calculate_interaction(
                 ),
             )?; // [num_k, num_e]
 
-            let _b0_ = &session.reshape(b0, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let _b1_ = &session.reshape(b1, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b2_ = &session.reshape(b2, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b3_ = &session.reshape(b3, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b4_ = &session.reshape(b4, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b5_ = &session.reshape(b5, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b6_ = &session.reshape(b6, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b7_ = &session.reshape(b7, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b8_ = &session.reshape(b8, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
-            let b9_ = &session.reshape(b9, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let _b0_ = &session.reshape(b0, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let _b1_ = &session.reshape(b1, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let b2_ = &session.reshape(b2, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let b3_ = &session.reshape(b3, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let b4_ = &session.reshape(b4, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let b5_ = &session.reshape(b5, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let b6_ = &session.reshape(b6, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let b7_ = &session.reshape(b7, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let b8_ = &session.reshape(b8, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
+            // let b9_ = &session.reshape(b9, [1, model.num_k, embedding.num_e])?; // [1, num_k, num_e]
 
             // ? 128x0e x 1x0e -> 128x0e
-            let c0 = &session.einsum(&[h_tilde_0, a0, b0], "mke,me,ke->ke")?;
+            let c0 = &session.einsum(&[h_tilde_0, a0, b0], "1ke,1e,ke->ke")?; // 1x 1x1 identity w3j is omitted.
 
             // ? 128x1o x 1x1o -> 128x0e
             // let a1 = &session.scale_real(a1, 1.0 / (3.0f64).sqrt())?;
             // let c1 = &session.einsum(&[a1, h_tilde_1], "ad,abd->bd")?; // me,mke->ke
             // let c1 = &session.einsum(&[c1, b1], "ac,ac->ac")?; // ke,ke->ke
-            let c1 = &session.einsum(&[h_tilde_1, a1, b1], "mke,me,ke->ke")?;
+            let c1 = &session.einsum(&[h_tilde_1, a1, b1], "mke,me,ke->ke")?; // 1x 3x3 identity/sqrt(3) w3j is omitted.
             let c1 = &session.scale_real(c1, 1.0 / (3.0f64).sqrt())?;
 
             // ? 128x0e x 1x1o -> 128x1o
             // let c2 = &session.einsum(&[h_tilde_0_, b2_], "ac,bac->bac")?; // ke,1ke->1ke
             // let c2 = &session.einsum(&[c2, a1_], "cbd,acd->abd")?; // 1ke,m1e->mke
             // let c2 = &session.reshape(c2, [3 * model.num_k, embedding.num_e])?;
-            let c2 = &session.einsum(&[h_tilde_0_, a1_, b2_], "ke,m1e,1ke->mke")?;
+            // let c2 = &session.einsum(&[h_tilde_0_, a1_, b2_], "ke,m1e,1ke->mke")?;
+            let c2 = &session.einsum(&[h_tilde_0, a1, b2], "1ke,me,ke->mke")?; // 3x 1x3 identity w3j is omitted.
             let c2 = &session.reshape(c2, [3 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x0e -> 128x1o
             // let c3 = &session.einsum(&[a0, b3_], "bc,bac->ac")?; // me,1ke->ke
             // let c3 = &session.einsum(&[c3, h_tilde_1], "bc,abc->abc")?; // ke,Mke->Mke
             // let c3 = &session.reshape(c3, [3 * model.num_k, embedding.num_e])?;
-            let c3 = &session.einsum(&[h_tilde_1, a0, b3_], "Mke,me,1ke->Mke")?; // num_m=1 but num_M=3 here
+            let c3 = &session.einsum(&[h_tilde_1, a0, b3], "Mke,1e,ke->Mke")?; // 3x 3x1 identity w3j is omitted.
             let c3 = &session.reshape(c3, [3 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x2e -> 128x1o
@@ -1291,14 +1292,14 @@ fn calculate_interaction(
             // let c4 = &session.einsum(&[c4_, w3j_1_2_1], "abCDE,Fab->FCDE")?; // mM1ke,?mM->?1ke
             // let c4 = &session.einsum(&[c4, b4_], "acbd,cbd->abd")?; // ?1ke,1ke->?ke
             // let c4 = &session.reshape(c4, [3 * model.num_k, embedding.num_e])?;
-            let c4 = &session.einsum(&[h_tilde_1, a2_, b4_, w3j_1_2_1], "Mke,m1e,1ke,?mM->?ke")?;
+            let c4 = &session.einsum(&[h_tilde_1, a2, b4, w3j_1_2_1], "Mke,me,ke,?mM->?ke")?; // 3x 5x3 w3j is present
             let c4 = &session.reshape(c4, [3 * model.num_k, embedding.num_e])?;
 
             // ? 128x0e x 1x2e -> 128x2e
             // let c5 = &session.einsum(&[h_tilde_0_, b5_], "ac,bac->bac")?; // ke,1ke->1ke
             // let c5 = &session.einsum(&[c5, a2_], "cbd,acd->abd")?; // 1ke,m1e->mke
             // let c5 = &session.reshape(c5, [5 * model.num_k, embedding.num_e])?;
-            let c5 = &session.einsum(&[h_tilde_0_, a2_, b5_], "ke,m1e,1ke->mke")?;
+            let c5 = &session.einsum(&[h_tilde_0, a2, b5], "1ke,me,ke->mke")?; // 3x 1x3 identity w3j is omitted
             let c5 = &session.reshape(c5, [5 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x1o -> 128x2e
@@ -1306,7 +1307,7 @@ fn calculate_interaction(
             // let c6_ = &session.einsum(&[a1_, w3j_1_1_2], "aBC,DaF->DFBC")?; // m1e,?mM->?M1e
             // let c6 = &session.einsum(&[c6_, c6], "bade,dace->bce")?; // ?M1e,1mke->?ke
             // let c6 = &session.reshape(c6, [5 * model.num_k, embedding.num_e])?;
-            let c6 = &session.einsum(&[h_tilde_1, a1_, b6_, w3j_1_1_2], "Mke,m1e,1ke,?mM->?ke")?;
+            let c6 = &session.einsum(&[h_tilde_1, a1, b6, w3j_1_1_2], "Mke,me,ke,?mM->?ke")?; // 5x 3x3 w3j is present
             let c6 = &session.reshape(c6, [5 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x3o -> 128x2e
@@ -1314,14 +1315,14 @@ fn calculate_interaction(
             // let c7_ = &session.einsum(&[a3_, w3j_1_3_2], "aBC,DaF->DFBC")?; // m1e,?mM->?M1e
             // let c7 = &session.einsum(&[c7_, c7], "bade,dace->bce")?; // ?M1e,1Mke->?ke
             // let c7 = &session.reshape(c7, [5 * model.num_k, embedding.num_e])?;
-            let c7 = &session.einsum(&[h_tilde_1, a3_, b7_, w3j_1_3_2], "Mke,m1e,1ke,?mM->?ke")?;
+            let c7 = &session.einsum(&[h_tilde_1, a3, b7, w3j_1_3_2], "Mke,me,ke,?mM->?ke")?; // 5x 7x3 w3j is present
             let c7 = &session.reshape(c7, [5 * model.num_k, embedding.num_e])?;
 
             // ? 128x0e x 1x3o -> 128x3o
             // let c8 = &session.einsum(&[h_tilde_0_, b8_], "ac,bac->bac")?; // ke,1ke->1ke
             // let c8 = &session.einsum(&[c8, a3_], "cbd,acd->abd")?; // 1ke,m1e->mke
             // let c8 = &session.reshape(c8, [7 * model.num_k, embedding.num_e])?;
-            let c8 = &session.einsum(&[h_tilde_0_, a3_, b8_], "ke,m1e,1ke->mke")?;
+            let c8 = &session.einsum(&[h_tilde_0, a3, b8], "1ke,me,ke->mke")?; // 7x 1x7 identity w3j is omitted.
             let c8 = &session.reshape(c8, [7 * model.num_k, embedding.num_e])?;
 
             // ? 128x1o x 1x2e -> 128x3o
@@ -1329,7 +1330,7 @@ fn calculate_interaction(
             // let c9 = &session.einsum(&[c4_, w3j_1_2_3], "abCDE,Fab->FCDE")?; // mM1ke,?mM->?1ke
             // let c9 = &session.einsum(&[c9, b9_], "acbd,cbd->abd")?; // ?1ke,1ke->?ke
             // let c9 = &session.reshape(c9, [7 * model.num_k, embedding.num_e])?;
-            let c9 = &session.einsum(&[h_tilde_1, a2_, b9_, w3j_1_2_3], "Mke,m1e,1ke,?mM->?ke")?;
+            let c9 = &session.einsum(&[h_tilde_1, a2, b9, w3j_1_2_3], "Mke,me,ke,?mM->?ke")?; // 7x 3x5 w3j is present
             let c9 = &session.reshape(c9, [7 * model.num_k, embedding.num_e])?;
 
             // Observations
