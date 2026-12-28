@@ -61,7 +61,7 @@ impl<'a> EagerE3Ops for EagerSession<'a> {
             let sliced_output = self.einsum(&[&sliced_weight, &sliced_input], "βα,mαi->mβi")?; // [num_m, output_size, num_i]
             let sliced_output =
                 self.scale_real(&sliced_output, 1.0 / (*input_size as f64).sqrt())?; // [num_m, output_size, num_i]
-            // let sliced_output = self.reshape(&sliced_output, &[num_m * output_size, num_i])?; // [num_m * output_size, num_i]
+            let sliced_output = self.reshape(&sliced_output, &[num_m * output_size, num_i])?; // [num_m * output_size, num_i]
             sliced_outputs.push(sliced_output);
         }
 

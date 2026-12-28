@@ -1609,7 +1609,8 @@ fn calculate_interaction(
         // 1st layer (large):  128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
         // 2nd layer (large):  384x0e+640x1o+640x2e+512x3o -> 128x0e+128x1o+128x2e+128x3o
 
-        if message.tensor_read().as_tensor().unwrap().shape()[0] == 40 * model.num_k {
+        // self.linear(message) / self.avg_num_neighbors
+        let message = if message.tensor_read().as_tensor().unwrap().shape()[0] == 40 * model.num_k {
             let y = session.e3_linear(
                 &message,
                 &layer.interaction_linear_weight,
@@ -1622,9 +1623,8 @@ fn calculate_interaction(
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 embedding.num_i,
             )?; // [16 * num_k, num_i]
-            let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
-            session.div(&y, &layer.avg_num_neighbors) // [16, num_k, num_i]
-        // ok
+            // let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
+            session.div(&y, &layer.avg_num_neighbors)? // [16, num_k, num_i]
         } else {
             let y = session.e3_linear(
                 &message,
@@ -1633,15 +1633,51 @@ fn calculate_interaction(
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 embedding.num_i,
             )?; // [16 * num_k, num_i]
-            let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
-            session.div(&y, &layer.avg_num_neighbors) // [16, num_k, num_i]
-        }
+            // let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
+            session.div(&y, &layer.avg_num_neighbors)? // [16, num_k, num_i]
+        };
 
-        /*
-        // Why not reshape!
-        let result = message.reshape(&[16, 128, num_i], engine)?;
-        // Because it'session wrong TODO
-        */
+        // Revived from commit 3f5b7d9
+        // my rust port of `mace.modules.reshape_irreps`
+        let a0 = session.slice(
+            &message,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![model.num_k, embedding.num_i],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a1 = session.slice(
+            &message,
+            SliceConfig {
+                starts: vec![model.num_k, 0],
+                limits: vec![4 * model.num_k, embedding.num_i],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a2 = session.slice(
+            &message,
+            SliceConfig {
+                starts: vec![4 * model.num_k, 0],
+                limits: vec![9 * model.num_k, embedding.num_i],
+                strides: vec![1, 1],
+            },
+        )?;
+        let a3 = session.slice(
+            &message,
+            SliceConfig {
+                starts: vec![9 * model.num_k, 0],
+                limits: vec![16 * model.num_k, embedding.num_i],
+                strides: vec![1, 1],
+            },
+        )?;
+
+        let a0 = session.reshape(&a0, [1, model.num_k, embedding.num_i])?;
+        let a1 = session.reshape(&a1, [3, model.num_k, embedding.num_i])?;
+        let a2 = session.reshape(&a2, [5, model.num_k, embedding.num_i])?;
+        let a3 = session.reshape(&a3, [7, model.num_k, embedding.num_i])?;
+
+        session.concatenate(&[&a0, &a1, &a2, &a3], 0)
     })
 }
 
