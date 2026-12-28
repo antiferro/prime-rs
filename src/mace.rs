@@ -13,17 +13,22 @@ use tenferro_tensor::DType;
 use crate::e3::EagerE3Ops;
 use crate::model::{Layer, Model};
 use crate::xyz::{Molecule, Property};
-// [16, num_k, num_i]
+
+macro_rules! tshow {
+    ($tensor:ident) => {
+        println!("{} {}", line!(), stringify!($tensor));
+        $tensor.tensor_read().as_tensor().unwrap().print().unwrap();
+    };
+}
+
 // A Monte-Carlo apprximate value of the second moment of silu(z) for random variable z which is
 // sampled from the normal distribution.
-// // [16, num_k, num_i]
+//
 // Refer to: https://gihub.com/e3nn/e3nn/blob/main/e3nn/math/_normalize_activation.py
 //
 // ```py
-//  *mport torch
-//  let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
+// import torch
 // from torch.nn *functional import silu
-// let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
 // generator = torch.Generator().manual_seed(0)
 // z = torch.randn(1_000_000, generator=generator, dtype=torch.float64)
 // silu(z).pow(2).mean().pow(-0.5).item()
@@ -581,15 +586,7 @@ fn evaluate(
 
         let e_node_feats_ =
             calculate_interaction(&node_feats, engine, &embedding, layer, runtime, model)?; // A in the paper
-
-        /*
-        e_node_feats_
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .print()
-            .unwrap();
-        */
+        // 2nd layer OK (medium) 2026-12-28
 
         node_feats = calculate_product(
             &e_node_feats_,
@@ -600,6 +597,7 @@ fn evaluate(
             &embedding,
             model,
         )?;
+        // 2nd layer OK (medium) 2026-12-28
 
         node_feats_list.push(node_feats.clone());
     }
@@ -609,8 +607,20 @@ fn evaluate(
     let node_inter_es = &runtime.with_eager_session(engine, |session| {
         let weight = &model.readouts_0_linear_weight; // [num_k]
         let weight = &session.scale_real(weight, 1.0 / (model.num_k as f64).sqrt())?; // [num_k]
-        session.einsum(&[weight, &node_feats_list[0]], "k,ki->i") // [num_i]
+
+        // h_k00
+        let x = session.slice(
+            &node_feats_list[0],
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![model.num_k, embedding.num_i],
+                strides: vec![1, 1],
+            },
+        )?; // [num_k, num_i]
+
+        session.einsum(&[weight, &x], "k,ki->i") // [num_i]
     })?;
+    // OK (medium) 2026-12-28
 
     // E^(2)_i before applying scale-shift
     // mace.modules.blocks.NonLinearReadoutBlock
@@ -1599,16 +1609,6 @@ fn calculate_interaction(
         // 1st layer (large):  128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
         // 2nd layer (large):  384x0e+640x1o+640x2e+512x3o -> 128x0e+128x1o+128x2e+128x3o
 
-        println!("----");
-        message.tensor_read().as_tensor().unwrap().print().unwrap();
-        layer
-            .interaction_linear_weight
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .print()
-            .unwrap();
-
         if message.tensor_read().as_tensor().unwrap().shape()[0] == 40 * model.num_k {
             let y = session.e3_linear(
                 &message,
@@ -1623,11 +1623,8 @@ fn calculate_interaction(
                 embedding.num_i,
             )?; // [16 * num_k, num_i]
             let y = session.reshape(&y, [16, model.num_k, embedding.num_i])?; // [16, num_k, num_i]
-            let y = session.div(&y, &layer.avg_num_neighbors)?; // [16, num_k, num_i]
-
-            y.tensor_read().as_tensor().unwrap().print().unwrap();
-            // ok
-            panic!();
+            session.div(&y, &layer.avg_num_neighbors) // [16, num_k, num_i]
+        // ok
         } else {
             let y = session.e3_linear(
                 &message,
