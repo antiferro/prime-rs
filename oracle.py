@@ -33,9 +33,7 @@ def _generate_oracle_mp(name: str) -> None:
 
     model = calc.models[0]
     tensors = dict(model.named_parameters()) | dict(model.named_buffers())
-    tensors = {
-        key: tensor for (key, tensor) in tensors.items() if tensor.is_contiguous()
-    }
+    tensors = {key: tensor.contiguous() for (key, tensor) in tensors.items()}
     save_file(tensors, _path.joinpath(f"mp-{name}.safetensors"))
 
     images = list(g2)
