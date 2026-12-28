@@ -20,7 +20,7 @@ macro_rules! _tshow {
     };
 }
 
-// A Monte-Carlo apprximate value of the second moment of silu(z) for random variable z which is
+// A Monte-Carlo apprximate value of the second moment of silu(indices) for random variable indices which is
 // sampled from the normal distribution.
 //
 // Refer to: https://gihub.com/e3nn/e3nn/blob/main/e3nn/math/_normalize_activation.py
@@ -29,8 +29,8 @@ macro_rules! _tshow {
 // import torch
 // from torch.nn *functional import silu
 // generator = torch.Generator().manual_seed(0)
-// z = torch.randn(1_000_000, generator=generator, dtype=torch.float64)
-// silu(z).pow(2).mean().pow(-0.5).item()
+// indices = torch.randn(1_000_000, generator=generator, dtype=torch.float64)
+// silu(indices).pow(2).mean().pow(-0.5).item()
 // ```
 const SILU_NORMALIZATION: f64 = 1.679_176_792_398_941_8; // [16, num_k, num_i]
 
@@ -63,12 +63,12 @@ fn evaluate(
     // mace.modules.blocks.AtomicEnergiesBlock
     let node_e0 = runtime.with_eager_session(engine, |session| {
         let atomic_energies = &model.atomic_energies; // [num_z]
-        let to_z = &embedding.to_z; // [num_i] // Each element points to index z
+        let indices = &embedding.indices; // [num_i] // Each element points to index indices
 
-        // node_e0[i] = model.atomic_energies[to_z[i]]
+        // node_e0[i] = model.atomic_energies[indices[i]]
         session.gather(
             atomic_energies,
-            to_z,
+            indices,
             GatherConfig {
                 offset_dims: vec![],
                 collapsed_slice_dims: vec![0],
@@ -145,12 +145,12 @@ fn evaluate(
         let weight = &model.node_embedding_linear_weight; // [num_k*num_z]
         let weight = &session.reshape(weight, [model.num_k, model.num_z])?; // [num_k, num_z]
         let weight = &session.scale_real(weight, 1.0 / (model.num_z as f64).sqrt())?; // [num_k, num_z]
-        let to_z = &embedding.to_z; // [num_i] // Each element points to index z
+        let indices = &embedding.indices; // [num_i] // Each element points to index indices
 
-        // node_feats[k, i] = weight[k, to_z[i]]
+        // node_feats[k, i] = weight[k, indices[i]]
         session.gather(
             weight,
-            to_z,
+            indices,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -334,7 +334,7 @@ fn calculate_product(
         let weight = &layer.symmetric_contractions_contractions_0_weights_max; // [num_k, 23, num_z]
         let weight = &session.gather(
             weight,
-            &embedding.to_z,
+            &embedding.indices,
             GatherConfig {
                 offset_dims: vec![0, 1],
                 collapsed_slice_dims: vec![2],
@@ -351,7 +351,7 @@ fn calculate_product(
         let weight = &layer.symmetric_contractions_contractions_0_weights_0; // [num_k, 4, num_z]
         let weight = &session.gather(
             weight,
-            &embedding.to_z,
+            &embedding.indices,
             GatherConfig {
                 offset_dims: vec![0, 1],
                 collapsed_slice_dims: vec![2],
@@ -369,7 +369,7 @@ fn calculate_product(
         let weight = &layer.symmetric_contractions_contractions_0_weights_1; // [num_k, 1, num_z]
         let weight = &session.gather(
             weight,
-            &embedding.to_z,
+            &embedding.indices,
             GatherConfig {
                 offset_dims: vec![0, 1],
                 collapsed_slice_dims: vec![2],
@@ -393,7 +393,7 @@ fn calculate_product(
                 let weight = &weights_max; // [num_k, 51, num_z]
                 let weight = &session.gather(
                     weight,
-                    &embedding.to_z,
+                    &embedding.indices,
                     GatherConfig {
                         offset_dims: vec![0, 1],
                         collapsed_slice_dims: vec![2],
@@ -416,7 +416,7 @@ fn calculate_product(
                     .unwrap(); // [num_k, 6, num_z]
                 let weight = &session.gather(
                     weight,
-                    &embedding.to_z,
+                    &embedding.indices,
                     GatherConfig {
                         offset_dims: vec![0, 1],
                         collapsed_slice_dims: vec![2],
@@ -440,7 +440,7 @@ fn calculate_product(
                     .unwrap(); // [num_k, 1, num_z]
                 let weight = &session.gather(
                     weight,
-                    &embedding.to_z,
+                    &embedding.indices,
                     GatherConfig {
                         offset_dims: vec![0, 1],
                         collapsed_slice_dims: vec![2],
@@ -531,7 +531,7 @@ fn calculate_sc(
             &session.scale_real(weight, 1.0 / ((model.num_z * model.num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
         let weight = &session.gather(
             weight,
-            &embedding.to_z,
+            &embedding.indices,
             GatherConfig {
                 offset_dims: vec![0, 2],
                 collapsed_slice_dims: vec![1],
@@ -597,7 +597,7 @@ fn calculate_interaction(
         let h_tilde = session.gather(
             // node_feats: 'operand' in the XLA documentation
             &e_node_feats,
-            &embedding.edge_index_origin, // 'start_indices'
+            &embedding.edge_index_i, // 'start_indices'
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -1049,13 +1049,13 @@ fn calculate_interaction(
         // scatter
         // docs.rs tenferro-runtime: What is the "`scatter` tests`?
 
-        // edge_index_target [num_e] -> i
+        // edge_index_j [num_e] -> i
         // src [num_k * 16, num_e]
         // message [num_k * 16 (:= num_j), num_i]
         //
-        // message[j, i] = ∑_e src[j, e] δ(edge_index_target[e], i)
+        // message[j, i] = ∑_e src[j, e] δ(edge_index_j[e], i)
 
-        let z = session.constant_from(Tensor::zeros(
+        let indices = session.constant_from(Tensor::zeros(
             DType::F64,
             vec![
                 e_mji.tensor_read().as_tensor().unwrap().shape()[0],
@@ -1065,8 +1065,8 @@ fn calculate_interaction(
 
         // Sum over j in Eq. (8) in the paper
         let message = session.scatter(
-            &z,
-            &embedding.edge_index_target,
+            &indices,
+            &embedding.edge_index_j,
             &e_mji,
             ScatterConfig {
                 update_window_dims: vec![0],
