@@ -210,155 +210,6 @@ fn message_passing(
     runtime: &Arc<EagerRuntime>,
     engine: &mut CpuEngine,
 ) -> Result<EagerTensor, Box<dyn Error>> {
-    let e_sc = calculate_sc(node_feats, layer, model, engine, runtime, embedding)?;
-
-    let e_node_feats_ =
-        calculate_interaction(node_feats, engine, embedding, layer, runtime, model)?; // A in the paper
-
-    let node_feats = calculate_product(
-        &e_node_feats_,
-        engine,
-        &e_sc,
-        layer,
-        runtime,
-        embedding,
-        model,
-    )?;
-
-    Ok(node_feats)
-}
-
-fn calculate_product(
-    e_node_feats: &EagerTensor,
-    engine: &mut CpuEngine,
-    e_sc: &EagerTensor,
-    layer: &Layer,
-    runtime: &Arc<EagerRuntime>,
-    embedding: &Embedding,
-    model: &Model,
-) -> tenferro_ad::Result<EagerTensor> {
-    runtime.with_eager_session(engine, |session| {
-        // Ref: mace/modules/symmetric_contraction.py
-
-        let out1 = session.e3_product_0(
-            e_node_feats,
-            &layer.symmetric_contractions_contractions_0_weights_max,
-            &layer.symmetric_contractions_contractions_0_weights_0,
-            &layer.symmetric_contractions_contractions_0_weights_1,
-            &embedding.indices,
-            model.num_k,
-            layer,
-        )?;
-
-        let e_node_feats =
-            if let Some(weights_max) = &layer.symmetric_contractions_contractions_1_weights_max {
-                let out3 = session.e3_product_1(
-                    e_node_feats,
-                    weights_max,
-                    layer
-                        .symmetric_contractions_contractions_1_weights_0
-                        .as_ref()
-                        .unwrap(),
-                    layer
-                        .symmetric_contractions_contractions_1_weights_1
-                        .as_ref()
-                        .unwrap(),
-                    &embedding.indices,
-                    model.num_k,
-                    embedding.num_i,
-                    layer,
-                )?;
-
-                session.concatenate(&[&out1, &out3], 0)? // [4*num_k, num_i]
-            } else {
-                out1 // [num_k, num_i]
-            };
-
-        if e_node_feats.shape()[0] == model.num_k {
-            let result = session.e3_linear(
-                &e_node_feats,
-                &layer.product_linear_weight,
-                &[model.num_k],
-                &[model.num_k],
-                embedding.num_i,
-            )?;
-            session.add(&result, e_sc) // [num_k, num_i]
-        } else if e_node_feats.shape()[0] == 4 * model.num_k {
-            let result = session.e3_linear(
-                &e_node_feats,
-                &layer.product_linear_weight,
-                &[model.num_k, model.num_k],
-                &[model.num_k, model.num_k],
-                embedding.num_i,
-            )?;
-
-            let zero = Tensor::zeros(DType::F64, vec![3 * model.num_k, embedding.num_i])?;
-            let zero = &session.constant_from(zero)?;
-            let e_sc = &session.concatenate(&[e_sc, zero], 0)?; // [4*num_k, num_i]
-
-            session.add(&result, e_sc) // [4*num_k, num_i]
-        } else {
-            panic!();
-        }
-    })
-}
-
-fn calculate_sc(
-    e_node_feats: &EagerTensor,
-    layer: &Layer,
-    model: &Model,
-    engine: &mut CpuEngine,
-    runtime: &Arc<EagerRuntime>,
-    embedding: &Embedding,
-) -> tenferro_ad::Result<EagerTensor> {
-    runtime.with_eager_session(engine, |session| {
-        // `sc` is the result tensor of `self.skip_tp`.
-        // `self.skip_tp` is an instance of `mace.modules.wrapper_ops.FullyConnectedTensorProduct`.
-        // `mace.modules.wrapper_ops.FullyConnectedTensorProduct` is an wrapper around `e3nn.o3.FullyConnectedTensorProduct`
-        // (e3nn/o3/_tensor_product/_sub.py).
-        // `e3nn.o3.FullyConnectedTensorProduct` is a subclass of `e3nn.o3.TensorProduct`
-
-        // The capital indices L and M are present in the paper
-        // but they are missing in my code ?
-
-        // The second term of Eq. (12) in the paper
-        let weight = &layer.skip_tp_weight; // [num_k*num_z*num_k]
-        let weight = &session.reshape(weight, [model.num_k, model.num_z, model.num_k])?; // [num_k, num_z, num_k]
-        let weight =
-            &session.scale_real(weight, 1.0 / ((model.num_z * model.num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
-        let weight = &session.gather(
-            weight,
-            &embedding.indices,
-            GatherConfig {
-                offset_dims: vec![0, 2],
-                collapsed_slice_dims: vec![1],
-                start_index_map: vec![1],
-                index_vector_dim: 1,
-                slice_sizes: vec![model.num_k, 1, model.num_k],
-            },
-        )?; // [num_k, num_i, num_k]
-
-        let e_node_feats = &session.slice(
-            e_node_feats,
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![model.num_k, embedding.num_i],
-                strides: vec![1, 1],
-            },
-        )?;
-
-        session.einsum(&[e_node_feats, weight], "ki,Kik->Ki") // [num_k, num_i]
-    })
-}
-
-fn calculate_interaction(
-    e_node_feats: &EagerTensor,
-    engine: &mut CpuEngine,
-    embedding: &Embedding,
-    layer: &Layer,
-    runtime: &Arc<EagerRuntime>,
-    model: &Model,
-) -> tenferro_ad::Result<EagerTensor> {
     let e_node_feats = runtime.with_eager_session(engine, |session| {
         // In the reference implementation (pytorch mace),
         // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
@@ -368,7 +219,7 @@ fn calculate_interaction(
 
         if weight.tensor_read().as_tensor().unwrap().shape()[0] == model.num_k * model.num_k {
             session.e3_linear(
-                e_node_feats,
+                node_feats,
                 weight,
                 &[model.num_k],
                 &[model.num_k],
@@ -378,7 +229,7 @@ fn calculate_interaction(
             == 2 * model.num_k * model.num_k
         {
             session.e3_linear(
-                e_node_feats,
+                node_feats,
                 weight,
                 &[model.num_k, model.num_k],
                 &[model.num_k, model.num_k],
@@ -414,24 +265,7 @@ fn calculate_interaction(
 
         // ---- Port `tp_weights` ----
 
-        // tp_weights is the result of forwarding `self.conv_tp_weights`, which is an instance of
         // `e3nn.nn.FullyConnectedNet`.
-        // FullyConnectedNet has four `_Layer`session. The activation function (`act`) is `silu`.
-        // `h2` (`h_out`) is inside the `__init__` call of `_Layer` but it'session not used in `forward`
-        // so I don't care it.
-        // `var_in` is always 1, `var_out` is also always 1.
-        // `hs` is probably just numbers, tensor shapes.
-        //
-        // So, unwrapped, FUllyConnectedNet is actually doing:
-        // 1. x = x @ w0
-        // 2. x = silu(x)       (self.act(x))
-        // 3. x = x @ w1
-        // 4. x = silu(x)
-        // 5. x = x @ w2
-        // 6. x = silu(x)
-        // 7. x = x @ w3
-        // (no last activation because of the if conditions)
-
         // Corresponds to the reference implementation'session (Python e3nn'session)
         // `/ (self.h_in * self.var_in)**0.5`
         let e_w0 = session.scale_real(
@@ -464,10 +298,6 @@ fn calculate_interaction(
         let x = session.silu(&x)?;
         let x = session.scale_real(&x, SILU_NORMALIZATION)?;
         session.einsum(&[&e_w3, &x], "αw,we->αe") // [num_k*num_q, num_e]; R in the paper
-        // num_q=4  for the 1st layer (medium)
-        // num_q=10 for the 2nd layer (medium)
-        // e_tp_weights.tensor_read().as_tensor().unwrap().print().unwrap();
-        // 2nd layer OK (medium)
     })?;
 
     let e_mji = if layer.conv_tp_compiled_main_left_right_w3j_1_1_2.is_some() {
@@ -493,28 +323,7 @@ fn calculate_interaction(
         })?
     };
 
-    runtime.with_eager_session(engine, |session| {
-        // ==== 2026-11-11 ====
-
-        // ---- Port `message` ----
-
-        // (colmaj)
-        // `message` [2048, num_i] is the return value of `mace.tools.scatter_sum`.
-        // `scatter_sum` takes tensor arguments:
-        //  - `src=mji` [2048, num_e(130)]
-        //  - `index=edge_indices[1]` [num_e(130)]
-        //  - `dim=0`
-        //  - `dim_size=node_feats.shape[0]`, which is num_i(12).
-
-        // scatter
-        // docs.rs tenferro-runtime: What is the "`scatter` tests`?
-
-        // edge_indices_recv [num_e] -> i
-        // src [num_k * 16, num_e]
-        // message [num_k * 16 (:= num_j), num_i]
-        //
-        // message[j, i] = ∑_e src[j, e] δ(edge_indices_recv[e], i)
-
+    let node_feats_a = runtime.with_eager_session(engine, |session| {
         let indices = session.constant_from(Tensor::zeros(
             DType::F64,
             vec![
@@ -535,34 +344,6 @@ fn calculate_interaction(
                 index_vector_dim: 1,
             },
         )?;
-        // message.tensor_read().as_tensor().unwrap().print().unwrap();
-        // Get the desired result by chance after some try-and-error!
-        // TODO: understand the `CoreOps::scatter` API
-
-        // In the reference implementation (mace-torch),
-        // there is a step `truncate_ghosts`.
-        // Just for now i don't implement it.
-        // (I don't see any effect of `truncate_ghosts` in my
-        // specific test case (CH3OCOOCH3 and mace-mp-0a-small model))
-
-        // ---- Port `self.linear(message) / self.avg_num_neighbors` ----
-        // Compiled graph on e3 again
-        // a0 to a3: ϕ in the "Deep Dive" notebook
-        // A in the paper
-
-        // ```py
-        // # mace/mace/modules.blocks.py RealAgnosticResidualInteractionBlock
-        // print(self.linear)
-        // ```
-        //
-        // 1st layer (small):  128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
-        // 2nd layer (small):  128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
-        //
-        // 1st layer (medium): 128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
-        // 2nd layer (medium): 256x0e+384x1o+384x2e+256x3o -> 128x0e+128x1o+128x2e+128x3o
-        //
-        // 1st layer (large):  128x0e+128x1o+128x2e+128x3o -> 128x0e+128x1o+128x2e+128x3o
-        // 2nd layer (large):  384x0e+640x1o+640x2e+512x3o -> 128x0e+128x1o+128x2e+128x3o
 
         // self.linear(message) / self.avg_num_neighbors
         let message = if message.tensor_read().as_tensor().unwrap().shape()[0] == 40 * model.num_k {
@@ -631,7 +412,110 @@ fn calculate_interaction(
         let a3 = session.reshape(&a3, [7, model.num_k, embedding.num_i])?;
 
         session.concatenate(&[&a0, &a1, &a2, &a3], 0)
-    })
+    })?;
+
+    let e_sc = runtime.with_eager_session(engine, |session| {
+        // `sc` is the result tensor of `self.skip_tp`.
+        // `self.skip_tp` is an instance of `mace.modules.wrapper_ops.FullyConnectedTensorProduct`.
+        // `mace.modules.wrapper_ops.FullyConnectedTensorProduct` is an wrapper around `e3nn.o3.FullyConnectedTensorProduct`
+        // (e3nn/o3/_tensor_product/_sub.py).
+        // `e3nn.o3.FullyConnectedTensorProduct` is a subclass of `e3nn.o3.TensorProduct`
+
+        // The second term of Eq. (12) in the paper
+        let weight = &layer.skip_tp_weight; // [num_k*num_z*num_k]
+        let weight = &session.reshape(weight, [model.num_k, model.num_z, model.num_k])?; // [num_k, num_z, num_k]
+        let weight =
+            &session.scale_real(weight, 1.0 / ((model.num_z * model.num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
+        let weight = &session.gather(
+            weight,
+            &embedding.indices,
+            GatherConfig {
+                offset_dims: vec![0, 2],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![model.num_k, 1, model.num_k],
+            },
+        )?; // [num_k, num_i, num_k]
+
+        let e_node_feats = &session.slice(
+            node_feats,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![model.num_k, embedding.num_i],
+                strides: vec![1, 1],
+            },
+        )?;
+
+        session.einsum(&[e_node_feats, weight], "ki,Kik->Ki") // [num_k, num_i]
+    })?;
+
+    let node_feats = runtime.with_eager_session(engine, |session| {
+        // Ref: mace/modules/symmetric_contraction.py
+
+        let out1 = session.e3_product_0(
+            &node_feats_a,
+            &layer.symmetric_contractions_contractions_0_weights_max,
+            &layer.symmetric_contractions_contractions_0_weights_0,
+            &layer.symmetric_contractions_contractions_0_weights_1,
+            &embedding.indices,
+            model.num_k,
+            layer,
+        )?;
+
+        let e_node_feats =
+            if let Some(weights_max) = &layer.symmetric_contractions_contractions_1_weights_max {
+                let out3 = session.e3_product_1(
+                    &node_feats_a,
+                    weights_max,
+                    layer
+                        .symmetric_contractions_contractions_1_weights_0
+                        .as_ref()
+                        .unwrap(),
+                    layer
+                        .symmetric_contractions_contractions_1_weights_1
+                        .as_ref()
+                        .unwrap(),
+                    &embedding.indices,
+                    model.num_k,
+                    embedding.num_i,
+                    layer,
+                )?;
+
+                session.concatenate(&[&out1, &out3], 0)? // [4*num_k, num_i]
+            } else {
+                out1 // [num_k, num_i]
+            };
+
+        if e_node_feats.shape()[0] == model.num_k {
+            let result = session.e3_linear(
+                &e_node_feats,
+                &layer.product_linear_weight,
+                &[model.num_k],
+                &[model.num_k],
+                embedding.num_i,
+            )?;
+            session.add(&result, &e_sc) // [num_k, num_i]
+        } else if e_node_feats.shape()[0] == 4 * model.num_k {
+            let result = session.e3_linear(
+                &e_node_feats,
+                &layer.product_linear_weight,
+                &[model.num_k, model.num_k],
+                &[model.num_k, model.num_k],
+                embedding.num_i,
+            )?;
+
+            let zero = Tensor::zeros(DType::F64, vec![3 * model.num_k, embedding.num_i])?;
+            let zero = &session.constant_from(zero)?;
+            let e_sc = &session.concatenate(&[&e_sc, zero], 0)?; // [4*num_k, num_i]
+
+            session.add(&result, e_sc) // [4*num_k, num_i]
+        } else {
+            panic!();
+        }
+    })?;
+
+    Ok(node_feats)
 }
 
 // Currently I'm studying by reading these source files from PyTorch MACE and e3nn (v0.4.4).
