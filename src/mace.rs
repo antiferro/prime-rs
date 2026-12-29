@@ -259,50 +259,26 @@ fn message_pass(
         if node_feats_shape == [model.num_k, embedding.num_i] {
             // 1Kx0e (node_feats_irreps) -> 1Kx0e (edge_irreps)
 
-            let node_feats = session.e3_linear(
+            session.e3_linear(
                 node_feats, // [1Kx0e, num_i]
                 &layer.linear_up_weight,
                 &[model.num_k],
                 &[model.num_k],
                 embedding.num_i,
-            )?; // [1Kx0e, num_i]
-
-            session.gather(
-                &node_feats,
-                &embedding.edge_indices_send,
-                GatherConfig {
-                    offset_dims: vec![0],
-                    collapsed_slice_dims: vec![1],
-                    start_index_map: vec![1],
-                    index_vector_dim: 1,
-                    slice_sizes: vec![model.num_k, 1],
-                },
-            ) // [1Kx0e, num_e]
+            ) // [1Kx0e, num_i]
         } else if node_feats_shape == [4 * model.num_k, embedding.num_i] {
             // 1Kx0e+1Kx1o (node_feats_irreps) -> 1Kx0e+1Kx1o (edge_irreps)
 
-            let node_feats = session.e3_linear(
+            session.e3_linear(
                 node_feats, // [1Kx0e+1Kx1o, num_i]
                 &layer.linear_up_weight,
                 &[model.num_k, model.num_k],
                 &[model.num_k, model.num_k],
                 embedding.num_i,
-            )?; // [1Kx0e+1Kx1o, num_i]
-
-            session.gather(
-                &node_feats,
-                &embedding.edge_indices_send,
-                GatherConfig {
-                    offset_dims: vec![0],
-                    collapsed_slice_dims: vec![1],
-                    start_index_map: vec![1],
-                    index_vector_dim: 1,
-                    slice_sizes: vec![4 * model.num_k, 1],
-                },
-            ) // [1Kx0e+1Kx1o, num_e]
+            ) // [1Kx0e+1Kx1o, num_i]
         } else {
             unimplemented!();
-        } // [edge_irreps, num_e]
+        } // [edge_irreps, num_i]
     })?;
 
     // 𝑅^(𝑡)_𝑘𝑙₁𝑙₂𝑙₃ in Eq. (8) in the paper.
@@ -333,23 +309,56 @@ fn message_pass(
         session.scale_real(&a, 1.0f64 / (model.num_w as f64).sqrt())
     })?;
 
+    // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock (node_feats[edge_index[0]])
+    let a = runtime.with_eager_session(engine, |session| {
+        let node_feats_shape = node_feats.tensor_read().as_tensor().unwrap().shape();
+
+        if node_feats_shape == [model.num_k, embedding.num_i] {
+            session.gather(
+                &node_feats,
+                &embedding.edge_indices_send,
+                GatherConfig {
+                    offset_dims: vec![0],
+                    collapsed_slice_dims: vec![1],
+                    start_index_map: vec![1],
+                    index_vector_dim: 1,
+                    slice_sizes: vec![model.num_k, 1],
+                },
+            ) // [1Kx0e, num_e]
+        } else if node_feats_shape == [4 * model.num_k, embedding.num_i] {
+            session.gather(
+                &node_feats,
+                &embedding.edge_indices_send,
+                GatherConfig {
+                    offset_dims: vec![0],
+                    collapsed_slice_dims: vec![1],
+                    start_index_map: vec![1],
+                    index_vector_dim: 1,
+                    slice_sizes: vec![4 * model.num_k, 1],
+                },
+            ) // [1Kx0e+1Kx1o, num_e]
+        } else {
+            unimplemented!();
+        }
+    })?;
+
     // “𝑅 𝑌 ∑ 𝑊 ℎ” in Eq. (8) in the paper
     // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.conv_tp
     let mji = runtime.with_eager_session(engine, |session| {
         let node_feats_shape = node_feats.tensor_read().as_tensor().unwrap().shape();
 
-        if node_feats_shape == [4 * model.num_k, embedding.num_e] {
+        if node_feats_shape == [4 * model.num_k, embedding.num_i] {
             session.e3_product_24(
-                &node_feats,
+                &a,
                 &embedding.edge_attrs,
                 &tp_weights,
                 model.num_k,
                 embedding.num_e,
                 layer,
             )
-        } else if node_feats_shape == [model.num_k, embedding.num_e] {
+        } else if node_feats_shape == [model.num_k, embedding.num_i] {
             session.e3_product_14(
-                &node_feats,
+                &a,
                 &embedding.edge_attrs,
                 &tp_weights,
                 model.num_k,
