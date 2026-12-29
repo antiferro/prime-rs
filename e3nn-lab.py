@@ -10,6 +10,18 @@ import torch
 
 
 def _main() -> None:
+    for l3 in range(8):
+        for l2 in range(8):
+            for l1 in range(abs(l2 - l3), l2 + l3 + 1):
+                c = wigner_3j(l1, l2, l3)
+
+                assert c.shape == torch.Size([2 * l1 + 1, 2 * l2 + 1, 2 * l3 + 1])
+
+                assert abs(torch.einsum("ijk,ijk->", c, c).item() - 1.0) < 1e-6
+
+                assert torch.all((c - torch.einsum("jki->ijk", wigner_3j(l2, l3, l1))).abs() < 1e-6)
+                assert torch.all((c - torch.einsum("kij->ijk", wigner_3j(l3, l1, l2))).abs() < 1e-6)
+    
     # print(wigner_3j(0, 1, 2))  # AssertionError
 
     # print(wigner_3j(1, 1, 2))
@@ -64,7 +76,7 @@ def _main() -> None:
 
     # print(sqre(wigner_3j(3, 1, 3)))
 
-    my_wigner_3j(2, 1, 1)
+    # my_wigner_3j(2, 1, 1)
 
 
 def sqre(tensor):
