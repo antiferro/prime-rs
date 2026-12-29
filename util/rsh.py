@@ -1,4 +1,8 @@
-"""Real spherical harmonics"""
+"""Real spherical harmonics
+
+I use the result of this script to find the real spherical harmonics formulas
+for `src/embedding`.rs.
+"""
 
 from sympy import Symbol, Znm, cos, sin
 

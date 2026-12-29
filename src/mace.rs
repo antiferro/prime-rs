@@ -597,7 +597,7 @@ fn calculate_interaction(
         let h_tilde = session.gather(
             // node_feats: 'operand' in the XLA documentation
             &e_node_feats,
-            &embedding.edge_index_i, // 'start_indices'
+            &embedding.edge_index_send, // 'start_indices'
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -1049,11 +1049,11 @@ fn calculate_interaction(
         // scatter
         // docs.rs tenferro-runtime: What is the "`scatter` tests`?
 
-        // edge_index_j [num_e] -> i
+        // edge_index_recv [num_e] -> i
         // src [num_k * 16, num_e]
         // message [num_k * 16 (:= num_j), num_i]
         //
-        // message[j, i] = ∑_e src[j, e] δ(edge_index_j[e], i)
+        // message[j, i] = ∑_e src[j, e] δ(edge_index_recv[e], i)
 
         let indices = session.constant_from(Tensor::zeros(
             DType::F64,
@@ -1066,7 +1066,7 @@ fn calculate_interaction(
         // Sum over j in Eq. (8) in the paper
         let message = session.scatter(
             &indices,
-            &embedding.edge_index_j,
+            &embedding.edge_index_recv,
             &e_mji,
             ScatterConfig {
                 update_window_dims: vec![0],
