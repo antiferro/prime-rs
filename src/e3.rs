@@ -4,6 +4,8 @@ use tenferro_ad::{EagerSession, EagerTensor};
 use tenferro_einsum::EagerEinsumOps;
 use tenferro_runtime::SliceConfig;
 
+use crate::model::Layer;
+
 pub trait EagerE3Ops {
     /// Performs subset of `e3nn.o3.Linear`.
     /// Supports only the irreps with parities of spherical harmonics (`0e`, `1o`, `2e`, `3o`, …).
@@ -25,10 +27,13 @@ pub trait EagerE3Ops {
 
     /// Performs a special case of `e3nn.o3.TensorProduct`:
     /// `1Kx0e x 1x0e+1x1o+1x2e+1x3o -> 1Kx0e+1Kx1o+1Kx2e+1Kx3o`
+    ///
+    /// ```text
     /// 1Kx0e x 1x0e -> 1K0e
-    /// 1Kx0e x 1x1o -> 1K1o
-    /// 1Kx0e x 1x2e -> 1K2e
-    /// 1Kx0e x 1x3o -> 1K3o
+    /// 1Kx0e x 1x1o ->        1K1o
+    /// 1Kx0e x 1x2e ->               1K2e
+    /// 1Kx0e x 1x3o ->                      1K3o
+    ///                 1K0e + 1K1o + 1K2e + 1K3o
     /// ```
     fn e3_product_14(
         &mut self,
@@ -37,6 +42,30 @@ pub trait EagerE3Ops {
         weight: &EagerTensor,
         num_k: usize,
         num_e: usize,
+    ) -> tenferro_ad::Result<EagerTensor>;
+
+    /// Performs a special case of `e3nn.o3.TensorProduct`:
+    /// `1Kx0e+1Kx1o x 1x0e+1x1o+1x2e+1x3o -> 2Kx0e+3Kx1o+3Kx2e+2Kx3o`
+    ///
+    /// ```text
+    /// 1Kx0e x 1x0e -> 1K0e
+    /// 1Kx0e x 1x1o ->        1K1o
+    /// 1Kx0e x 1x2e ->               1K2e
+    /// 1Kx0e x 1x3o ->                      1K3o
+    /// 1Kx1o x 1x0e ->        1K1o
+    /// 1Kx1o x 1x1o -> 1K0e +(1K1e)+ 1K2o
+    /// 1Kx1o x 1x2e ->        1K1o +(1K2o)+ 1K3o
+    /// 1Kx1o x 1x3o ->               1K2e +(1K3e)+(1K4e)
+    ///                 2K0e + 3K1o + 3K2o + 2K3o
+    /// ```
+    fn e3_product_24(
+        &mut self,
+        input1: &EagerTensor,
+        input2: &EagerTensor,
+        weight: &EagerTensor,
+        num_k: usize,
+        num_e: usize,
+        layer: &Layer,
     ) -> tenferro_ad::Result<EagerTensor>;
 }
 impl<'a> EagerE3Ops for EagerSession<'a> {
@@ -208,5 +237,109 @@ impl<'a> EagerE3Ops for EagerSession<'a> {
             &[&output_0e_0e, &output_0e_1o, &output_0e_2e, &output_0e_3o],
             0,
         ) // [16 * num_k, num_e]
+    }
+
+    fn e3_product_24(
+        &mut self,
+        input1: &EagerTensor,
+        input2: &EagerTensor,
+        weight: &EagerTensor,
+        num_k: usize,
+        num_e: usize,
+        layer: &Layer,
+    ) -> tenferro_ad::Result<EagerTensor> {
+        let c121 = layer
+            .conv_tp_compiled_main_left_right_w3j_1_2_1
+            .as_ref()
+            .unwrap(); // [3, 5, 3]
+        let c112 = layer
+            .conv_tp_compiled_main_left_right_w3j_1_1_2
+            .as_ref()
+            .unwrap(); // [5, 3, 3]
+        let c132 = layer
+            .conv_tp_compiled_main_left_right_w3j_1_3_2
+            .as_ref()
+            .unwrap(); // [5, 7, 3]
+        let c123 = layer
+            .conv_tp_compiled_main_left_right_w3j_1_2_3
+            .as_ref()
+            .unwrap(); // [7, 5, 3]
+
+        macro_rules! slice {
+            ($starts:expr, $limits:expr) => {
+                SliceConfig {
+                    starts: $starts,
+                    limits: $limits,
+                    strides: vec![1, 1],
+                }
+            };
+        }
+
+        let a0 = self.slice(input1, slice!(vec![0, 0], vec![num_k, num_e]))?;
+        let a0 = self.reshape(&a0, [1, num_k, num_e])?;
+
+        let a1 = self.slice(input1, slice!(vec![num_k, 0], vec![4 * num_k, num_e]))?;
+        let a1 = self.reshape(&a1, [3, num_k, num_e])?;
+
+        let b0 = self.slice(input2, slice!(vec![0, 0], vec![1, num_e]))?;
+        let b0 = self.reshape(&b0, [1, 1, num_e])?;
+
+        let b1 = self.slice(input2, slice!(vec![1, 0], vec![4, num_e]))?;
+        let b1 = self.reshape(&b1, [3, 1, num_e])?;
+
+        let b2 = self.slice(input2, slice!(vec![4, 0], vec![9, num_e]))?;
+        let b2 = self.reshape(&b2, [5, 1, num_e])?;
+
+        let b3 = self.slice(input2, slice!(vec![9, 0], vec![16, num_e]))?;
+        let b3 = self.reshape(&b3, [7, 1, num_e])?;
+
+        let w000 = &self.slice(weight, slice!(vec![0, 0], vec![num_k, num_e]))?;
+        let w111 = &self.slice(weight, slice!(vec![num_k, 0], vec![2 * num_k, num_e]))?;
+        let w011 = &self.slice(weight, slice!(vec![2 * num_k, 0], vec![3 * num_k, num_e]))?;
+        let w101 = &self.slice(weight, slice!(vec![3 * num_k, 0], vec![4 * num_k, num_e]))?;
+        let w121 = &self.slice(weight, slice!(vec![4 * num_k, 0], vec![5 * num_k, num_e]))?;
+        let w022 = &self.slice(weight, slice!(vec![5 * num_k, 0], vec![6 * num_k, num_e]))?;
+        let w112 = &self.slice(weight, slice!(vec![6 * num_k, 0], vec![7 * num_k, num_e]))?;
+        let w132 = &self.slice(weight, slice!(vec![7 * num_k, 0], vec![8 * num_k, num_e]))?;
+        let w033 = &self.slice(weight, slice!(vec![8 * num_k, 0], vec![9 * num_k, num_e]))?;
+        let w123 = &self.slice(weight, slice!(vec![9 * num_k, 0], vec![10 * num_k, num_e]))?;
+
+        let o000 = &self.einsum(&[&a0, &b0, w000], "1ke,11e,ke->ke")?;
+
+        let o111 = &self.einsum(&[&a1, &b1, w111], "mke,m1e,ke->ke")?;
+        let o111 = &self.scale_real(o111, 1.0 / (3.0f64).sqrt())?;
+
+        let o011 = &self.einsum(&[&a0, &b1, w011], "1ke,m1e,ke->mke")?;
+        let o011 = &self.reshape(o011, [3 * num_k, num_e])?;
+
+        let o101 = &self.einsum(&[&a1, &b0, w101], "Mke,11e,ke->Mke")?;
+        let o101 = &self.reshape(o101, [3 * num_k, num_e])?;
+
+        let o121 = &self.einsum(&[&a1, &b2, w121, c121], "Mke,m1e,ke,?mM->?ke")?;
+        let o121 = &self.reshape(o121, [3 * num_k, num_e])?;
+        let o121 = &self.scale_real(o121, (3.0f64).sqrt())?;
+
+        let o022 = &self.einsum(&[&a0, &b2, w022], "1ke,m1e,ke->mke")?;
+        let o022 = &self.reshape(o022, [5 * num_k, num_e])?;
+
+        let o112 = &self.einsum(&[&a1, &b1, w112, c112], "Mke,m1e,ke,?mM->?ke")?;
+        let o112 = &self.reshape(o112, [5 * num_k, num_e])?;
+        let o112 = &self.scale_real(o112, (5.0f64).sqrt())?;
+
+        let o132 = &self.einsum(&[&a1, &b3, w132, c132], "Mke,m1e,ke,?mM->?ke")?;
+        let o132 = &self.reshape(o132, [5 * num_k, num_e])?;
+        let o132 = &self.scale_real(o132, (5.0f64).sqrt())?;
+
+        let o333 = &self.einsum(&[&a0, &b3, w033], "1ke,m1e,ke->mke")?;
+        let o333 = &self.reshape(o333, [7 * num_k, num_e])?;
+
+        let o123 = &self.einsum(&[&a1, &b2, w123, c123], "Mke,m1e,ke,?mM->?ke")?;
+        let o123 = &self.reshape(o123, [7 * num_k, num_e])?;
+        let o123 = &self.scale_real(o123, (7.0f64).sqrt())?;
+
+        self.concatenate(
+            &[o000, o111, o011, o101, o121, o022, o112, o132, o333, o123],
+            0,
+        )
     }
 }
