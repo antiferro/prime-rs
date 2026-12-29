@@ -281,62 +281,15 @@ fn calculate_product(
         // products.0 contractions.0.weights.0   [128,  4, 89]
         // products.0 contractions.0.weights.1   [128,  1, 89]
 
-        // The ν=3 term in the paper
-        let weight = &layer.symmetric_contractions_contractions_0_weights_max; // [num_k, 23, num_z]
-        let weight = &session.gather(
-            weight,
+        let out1 = session.e3_product_0(
+            e_node_feats,
+            &layer.symmetric_contractions_contractions_0_weights_max,
+            &layer.symmetric_contractions_contractions_0_weights_0,
+            &layer.symmetric_contractions_contractions_0_weights_1,
             &embedding.indices,
-            GatherConfig {
-                offset_dims: vec![0, 1],
-                collapsed_slice_dims: vec![2],
-                start_index_map: vec![2],
-                index_vector_dim: 1,
-                slice_sizes: vec![model.num_k, 23, 1],
-            },
-        )?; // [num_k, 23, num_i]
-        let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_3; // [23, 16, 16, 16]
-        let out = session.einsum(&[weight, u_matrix], "kηi,ηαβγ->αβγki")?; // [16, 16, 16, num_k, num_i]
-        let out = session.einsum(&[e_node_feats, &out], "αki,αβγki->βγki")?; // [16, 16, num_k, num_i]
-
-        // The ν=2 term in the paper
-        let weight = &layer.symmetric_contractions_contractions_0_weights_0; // [num_k, 4, num_z]
-        let weight = &session.gather(
-            weight,
-            &embedding.indices,
-            GatherConfig {
-                offset_dims: vec![0, 1],
-                collapsed_slice_dims: vec![2],
-                start_index_map: vec![2],
-                index_vector_dim: 1,
-                slice_sizes: vec![model.num_k, 4, 1],
-            },
-        )?; // [num_k, 4, num_i]
-        let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_2; // [4, 16, 16]
-        let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηαβ->αβki")?; // [16, 16, num_k, num_i]
-        let out = session.add(&out, &c_tensor)?; // [16, 16, num_k, num_i]
-        let out = session.einsum(&[e_node_feats, &out], "αki,αβki->βki")?; // [16, num_k, num_i]
-
-        // The ν=1 term in the paper
-        let weight = &layer.symmetric_contractions_contractions_0_weights_1; // [num_k, 1, num_z]
-        let weight = &session.gather(
-            weight,
-            &embedding.indices,
-            GatherConfig {
-                offset_dims: vec![0, 1],
-                collapsed_slice_dims: vec![2],
-                start_index_map: vec![2],
-                index_vector_dim: 1,
-                slice_sizes: vec![model.num_k, 1, 1],
-            },
-        )?; // [num_k, 1, num_i]
-        let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_1; // [1, 16]
-        let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηα->αki")?; // [16, num_k, num_i]
-        let out = session.add(&out, &c_tensor)?; // [16, num_k, num_i]
-        let out1 = session.einsum(&[e_node_feats, &out], "αki,αki->ki")?; // [num_k, num_i]
-        // OK (medium)
-
-        // e_node_feats.tensor_read().as_tensor().unwrap().print().unwrap();
-        // std::process::exit(1);
+            model.num_k,
+            layer,
+        )?;
 
         let e_node_feats =
             if let Some(weights_max) = &layer.symmetric_contractions_contractions_1_weights_max {

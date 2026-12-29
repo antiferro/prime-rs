@@ -2,7 +2,7 @@ use std::iter::zip;
 
 use tenferro_ad::{EagerSession, EagerTensor};
 use tenferro_einsum::EagerEinsumOps;
-use tenferro_runtime::SliceConfig;
+use tenferro_runtime::{GatherConfig, SliceConfig};
 
 use crate::model::Layer;
 
@@ -65,6 +65,18 @@ pub trait EagerE3Ops {
         weight: &EagerTensor,
         num_k: usize,
         num_e: usize,
+        layer: &Layer,
+    ) -> tenferro_ad::Result<EagerTensor>;
+
+    #[allow(clippy::too_many_arguments)] // TODO
+    fn e3_product_0(
+        &mut self,
+        node_feats: &EagerTensor,
+        weight3: &EagerTensor,
+        weight2: &EagerTensor,
+        weight1: &EagerTensor,
+        indices: &EagerTensor,
+        num_k: usize,
         layer: &Layer,
     ) -> tenferro_ad::Result<EagerTensor>;
 }
@@ -341,5 +353,66 @@ impl<'a> EagerE3Ops for EagerSession<'a> {
             &[o000, o111, o011, o101, o121, o022, o112, o132, o333, o123],
             0,
         )
+    }
+
+    fn e3_product_0(
+        &mut self,
+        node_feats: &EagerTensor,
+        weight3: &EagerTensor,
+        weight2: &EagerTensor,
+        weight1: &EagerTensor,
+        indices: &EagerTensor,
+        num_k: usize,
+        layer: &Layer,
+    ) -> tenferro_ad::Result<EagerTensor> {
+        // The ν=3 term in the paper
+        let weight = &self.gather(
+            weight3,
+            indices,
+            GatherConfig {
+                offset_dims: vec![0, 1],
+                collapsed_slice_dims: vec![2],
+                start_index_map: vec![2],
+                index_vector_dim: 1,
+                slice_sizes: vec![num_k, 23, 1],
+            },
+        )?; // [num_k, 23, num_i]
+        let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_3; // [23, 16, 16, 16]
+        let out = self.einsum(&[weight, u_matrix], "kηi,ηαβγ->αβγki")?; // [16, 16, 16, num_k, num_i]
+        let out = self.einsum(&[node_feats, &out], "αki,αβγki->βγki")?; // [16, 16, num_k, num_i]
+
+        // The ν=2 term in the paper
+        let weight = &self.gather(
+            weight2,
+            indices,
+            GatherConfig {
+                offset_dims: vec![0, 1],
+                collapsed_slice_dims: vec![2],
+                start_index_map: vec![2],
+                index_vector_dim: 1,
+                slice_sizes: vec![num_k, 4, 1],
+            },
+        )?; // [num_k, 4, num_i]
+        let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_2; // [4, 16, 16]
+        let c_tensor = self.einsum(&[weight, u_matrix], "kηi,ηαβ->αβki")?; // [16, 16, num_k, num_i]
+        let out = self.add(&out, &c_tensor)?; // [16, 16, num_k, num_i]
+        let out = self.einsum(&[node_feats, &out], "αki,αβki->βki")?; // [16, num_k, num_i]
+
+        // The ν=1 term in the paper
+        let weight = &self.gather(
+            weight1,
+            indices,
+            GatherConfig {
+                offset_dims: vec![0, 1],
+                collapsed_slice_dims: vec![2],
+                start_index_map: vec![2],
+                index_vector_dim: 1,
+                slice_sizes: vec![num_k, 1, 1],
+            },
+        )?; // [num_k, 1, num_i]
+        let u_matrix = &layer.symmetric_contractions_contractions_0_u_matrix_1; // [1, 16]
+        let c_tensor = self.einsum(&[weight, u_matrix], "kηi,ηα->αki")?; // [16, num_k, num_i]
+        let out = self.add(&out, &c_tensor)?; // [16, num_k, num_i]
+        self.einsum(&[node_feats, &out], "αki,αki->ki") // [num_k, num_i]
     }
 }
