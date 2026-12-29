@@ -238,48 +238,7 @@ fn calculate_product(
     model: &Model,
 ) -> tenferro_ad::Result<EagerTensor> {
     runtime.with_eager_session(engine, |session| {
-        // ---- port self.symmetric_contractions ----
-
-        // - mace/modules/models.py (ScaleShiftMACE)
-        // `self.symmetric_contractions` is an instance of `mace.modules.wrapper_ops.SymmetricContractionWrapper`.
-        // It is a wrapper aronud `mace.modules.symmetric_contraction.SymmetricContraction`.
-
-        // ==== 2026-12-14 ====
-
-        // < I'm reading mace/modules/symmetric_contraction.py. >
-        // `SymmetricContraction` has `self.contractions`, which is a list of the instances of `Contraction`.
-        //
-
-        // Eq. (10) and (11), and Algorithm 1 in the paper
-
-        // < I'm reading mace/modules/symmetric_contraction.py, class definition of `Contraction` >
-        // `self.graph_opt_main`: I can obtain the graph network pseudo code by `print(self.graph_opt_main.code)`, as usual.
-        // `self.U_tensors(nu)` (in mace-torch) is equivalent to `&model[format!("products.{products_i}.symmetric_contractions.contractions.0.U_matrix_{nu}")]`.
-        // The "pseudocode" actually works as a valid python somehow.
-
-        // products.0 contractions.0.U_matrix_3 [23, 16, 16, 16   ]
-        // products.0 contractions.0.U_matrix_2 [ 4, 16, 16       ]
-        // products.0 contractions.0.U_matrix_1 [ 1, 16           ]
-        //
-        // products.0 contractions.1.U_matrix_3 [51, 16, 16, 16, 3]
-        // products.0 contractions.1.U_matrix_2 [ 6, 16, 16,     3]
-        // products.0 contractions.1.U_matrix_1 [ 1, 16,         3]
-        //
-        // products.1 contractions.0.U_matrix_3 [23, 16, 16, 16   ]
-        // products.1 contractions.0.U_matrix_2 [ 4, 16, 16       ]
-        // products.1 contractions.0.U_matrix_1 [ 1, 16           ]
-
-        // products.0 contractions.0.weights_max [128, 23, 89]
-        // products.0 contractions.0.weights.0   [128,  4, 89]
-        // products.0 contractions.0.weights.1   [128,  1, 89]
-        //
-        // products.0 contractions.1.weights_max [128, 51, 89]
-        // products.0 contractions.1.weights.0   [128,  6, 89]
-        // products.0 contractions.1.weights.1   [128,  1, 89]
-        //
-        // products.0 contractions.0.weights_max [128, 23, 89]
-        // products.0 contractions.0.weights.0   [128,  4, 89]
-        // products.0 contractions.0.weights.1   [128,  1, 89]
+        // Ref: mace/modules/symmetric_contraction.py
 
         let out1 = session.e3_product_0(
             e_node_feats,
@@ -293,93 +252,27 @@ fn calculate_product(
 
         let e_node_feats =
             if let Some(weights_max) = &layer.symmetric_contractions_contractions_1_weights_max {
-                // The ν=3 term in the paper
-                let weight = &weights_max; // [num_k, 51, num_z]
-                let weight = &session.gather(
-                    weight,
+                let out3 = session.e3_product_1(
+                    e_node_feats,
+                    weights_max,
+                    layer
+                        .symmetric_contractions_contractions_1_weights_0
+                        .as_ref()
+                        .unwrap(),
+                    layer
+                        .symmetric_contractions_contractions_1_weights_1
+                        .as_ref()
+                        .unwrap(),
                     &embedding.indices,
-                    GatherConfig {
-                        offset_dims: vec![0, 1],
-                        collapsed_slice_dims: vec![2],
-                        start_index_map: vec![2],
-                        index_vector_dim: 1,
-                        slice_sizes: vec![model.num_k, 51, 1],
-                    },
-                )?; // [num_k, 51, num_i]
-                let u_matrix = &layer
-                    .symmetric_contractions_contractions_1_u_matrix_3
-                    .as_ref()
-                    .unwrap(); // [51, 16, 16, 16, 3]
-                let out = session.einsum(&[weight, u_matrix], "kηi,ηαβγm->αβγmki")?; // [16, 16, 16, 3, num_k, num_i]
-                let out = session.einsum(&[e_node_feats, &out], "αki,αβγmki->βγmki")?; // [16, 16, 3, num_k, num_i]
-
-                // The ν=2 term in the paper
-                let weight = &layer
-                    .symmetric_contractions_contractions_1_weights_0
-                    .as_ref()
-                    .unwrap(); // [num_k, 6, num_z]
-                let weight = &session.gather(
-                    weight,
-                    &embedding.indices,
-                    GatherConfig {
-                        offset_dims: vec![0, 1],
-                        collapsed_slice_dims: vec![2],
-                        start_index_map: vec![2],
-                        index_vector_dim: 1,
-                        slice_sizes: vec![model.num_k, 6, 1],
-                    },
-                )?; // [num_k, 6, num_i]
-                let u_matrix = &layer
-                    .symmetric_contractions_contractions_1_u_matrix_2
-                    .as_ref()
-                    .unwrap(); // [6, 16, 16, 3]
-                let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηαβm->αβmki")?; // [16, 16, 3, num_k, num_i]
-                let out = session.add(&out, &c_tensor)?; // [16, 16, 3, num_k, num_i]
-                let out = session.einsum(&[e_node_feats, &out], "αki,αβmki->βmki")?; // [16, 3, num_k, num_i]
-
-                // The ν=1 term in the paper
-                let weight = &layer
-                    .symmetric_contractions_contractions_1_weights_1
-                    .as_ref()
-                    .unwrap(); // [num_k, 1, num_z]
-                let weight = &session.gather(
-                    weight,
-                    &embedding.indices,
-                    GatherConfig {
-                        offset_dims: vec![0, 1],
-                        collapsed_slice_dims: vec![2],
-                        start_index_map: vec![2],
-                        index_vector_dim: 1,
-                        slice_sizes: vec![model.num_k, 1, 1],
-                    },
-                )?; // [num_k, 1, num_i]
-                let u_matrix = &layer
-                    .symmetric_contractions_contractions_1_u_matrix_1
-                    .as_ref()
-                    .unwrap(); // [1, 16, 3]
-                let c_tensor = session.einsum(&[weight, u_matrix], "kηi,ηαm->αmki")?; // [16, 3, num_k, num_i]
-                let out = session.add(&out, &c_tensor)?; // [16, 3, num_k, num_i]
-                let out = session.einsum(&[e_node_feats, &out], "αki,αmki->mki")?; // [3, num_k, num_i]
-                let out3 = session.reshape(&out, [3 * model.num_k, embedding.num_i])?; // [3*num_k, num_i]
+                    model.num_k,
+                    embedding.num_i,
+                    layer,
+                )?;
 
                 session.concatenate(&[&out1, &out3], 0)? // [4*num_k, num_i]
             } else {
                 out1 // [num_k, num_i]
             };
-
-        // 23, 4, 1? => probably numbers of clebsch-gordan coefficients. TODO
-        // 1 + 2*2 + 3*3 + 3*3 = 23
-        // probably they're η_ν
-
-        // ---- port self.linear ----
-
-        // In the reference implementation (official mace-torch):
-        // `product` is an item of `self.products`.
-        // `self.products` is a `torch.nn.ModuleList`; containing only `prod`..code` is same
-        // `prod` is an instance of `mace.modules.blocks.EquivariantProductBasisBlock`. (not Equiva<le>nt! it's equiva<ria>nt!)
-        // `mace.modules.blocks.EquivariantProductBasisBlock` has
-
-        // corresponds to the reference implementation's EquivariantProductBasisBlock's result.
 
         if e_node_feats.shape()[0] == model.num_k {
             let result = session.e3_linear(
