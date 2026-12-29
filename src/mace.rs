@@ -50,7 +50,7 @@ pub fn run(
 // “The paper” refers to: https://arxiv.org/abs/2206.07697
 // “The notebook” refers to: https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU
 
-// mace.modules.models.ScaleShiftMACE
+// Ref: mace.modules.models.ScaleShiftMACE
 fn evaluate(
     structure: &mut Structure,
     runtime: &Arc<EagerRuntime>,
@@ -59,17 +59,17 @@ fn evaluate(
 ) -> Result<(), Box<dyn Error>> {
     let embedding = Embedding::new(structure, runtime, model, engine)?;
 
-    // mace.modules.blocks.LinearNodeEmbeddingBlock
+    // Ref: mace.modules.blocks.LinearNodeEmbeddingBlock
     let node_feats_0 = runtime.with_eager_session(engine, |session| {
-        let weight = &model.node_embedding_linear_weight; // [num_k*num_z]
-        let weight = &session.reshape(weight, [model.num_k, model.num_z])?; // [num_k, num_z]
-        let weight = &session.scale_real(weight, 1.0 / (model.num_z as f64).sqrt())?; // [num_k, num_z]
-        let indices = &embedding.indices; // [num_i] // Each element points to index indices
+        let weight = session.reshape(
+            &model.node_embedding_linear_weight,
+            [model.num_k, model.num_z],
+        )?; // [num_k × 1x0e, num_z]
 
-        // node_feats[k, i] = weight[k, indices[i]]
-        session.gather(
-            weight,
-            indices,
+        // a[k, i] = weight[k, indices[z]]
+        let a = session.gather(
+            &weight,
+            &embedding.indices,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -77,7 +77,8 @@ fn evaluate(
                 index_vector_dim: 1,
                 slice_sizes: vec![model.num_k, 1],
             },
-        ) // [num_k, num_i]
+        )?; // [num_k × 1x0e, num_i]
+        session.scale_real(&a, 1.0 / (model.num_z as f64).sqrt()) // [num_k × 1x0e, num_i]
     })?;
 
     let node_feats_1 = message_passing(
@@ -87,7 +88,7 @@ fn evaluate(
         model,
         runtime,
         engine,
-    )?;
+    )?; // [num_k × irreps_out_1, num_i]
 
     let node_feats_2 = message_passing(
         &node_feats_1,
@@ -96,18 +97,14 @@ fn evaluate(
         model,
         runtime,
         engine,
-    )?;
+    )?; // [num_k × irreps_out_2, num_i]
 
-    // E^(0) in the paper
-    // mace.modules.blocks.AtomicEnergiesBlock
+    // Ref: mace.modules.blocks.AtomicEnergiesBlock
     let node_e0 = runtime.with_eager_session(engine, |session| {
-        let atomic_energies = &model.atomic_energies; // [num_z]
-        let indices = &embedding.indices; // [num_i] // Each element points to index indices
-
-        // node_e0[i] = model.atomic_energies[indices[i]]
+        // node_e0[i] = atomic_energies[indices[i]]
         session.gather(
-            atomic_energies,
-            indices,
+            &model.atomic_energies, // [num_z]
+            &embedding.indices,
             GatherConfig {
                 offset_dims: vec![],
                 collapsed_slice_dims: vec![0],
@@ -118,6 +115,7 @@ fn evaluate(
         ) // [num_i]
     })?;
 
+    // Ref: mace.modules.blocks.LinearReadoutBlock
     let node_inter_e_1 = runtime.with_eager_session(engine, |session| {
         let x = session.e3_linear(
             &node_feats_1,
@@ -126,9 +124,10 @@ fn evaluate(
             &[1],
             embedding.num_i,
         )?; // [1, num_i]
-        session.reshape(&x, [embedding.num_i]) // [num_i] // "e1[i]"
+        session.reshape(&x, [embedding.num_i]) // [num_i]
     })?;
 
+    // Ref: mace.modules.blocks.NonLinearReadoutBlock
     let node_inter_e_2 = runtime.with_eager_session(engine, |session| {
         let x = session.e3_linear(
             &node_feats_2,
@@ -136,7 +135,7 @@ fn evaluate(
             &[model.num_k],
             &[16],
             embedding.num_i,
-        )?;
+        )?; // [16, num_i]
 
         let x = session.silu(&x)?; // [16, num_i]
         let x = session.scale_real(&x, SILU_NORMALIZATION)?; // [16, num_i]
@@ -149,15 +148,14 @@ fn evaluate(
             embedding.num_i,
         )?; // [1, num_i]
 
-        session.reshape(&x, [embedding.num_i]) // [num_i] // "e2[i]"
+        session.reshape(&x, [embedding.num_i]) // [num_i]
     })?;
 
-    // E^(1)_i + E^(2)_i in the paper
-    // mace.modules.blocks.ScaleShiftBlock
+    // Ref: mace.modules.blocks.ScaleShiftBlock
     let node_inter_es = runtime.with_eager_session(engine, |session| {
-        let x = session.add(&node_inter_e_1, &node_inter_e_2)?;
-        let x = session.mul(&x, &model.scale)?;
-        session.add(&x, &model.shift)
+        let x = session.add(&node_inter_e_1, &node_inter_e_2)?; // [num_i]
+        let x = session.mul(&x, &model.scale)?; // [num_i]
+        session.add(&x, &model.shift) // [num_i]
     })?;
 
     // E_i = E^(0)_i + E^(1)_i + E^(2)_i in the paper
