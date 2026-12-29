@@ -9,7 +9,7 @@ use tenferro_runtime::{GatherConfig, SliceConfig, Tensor};
 use tenferro_tensor::DType;
 
 use crate::model::Model;
-use crate::xyz::{Molecule, Property};
+use crate::xyz::{Property, Structure};
 
 pub struct Embedding {
     pub num_i: usize,
@@ -17,19 +17,19 @@ pub struct Embedding {
 
     pub indices: EagerTensor,
     pub positions: EagerTensor,
-    pub edge_index_send: EagerTensor,
-    pub edge_index_recv: EagerTensor,
+    pub edge_indices_send: EagerTensor,
+    pub edge_indices_recv: EagerTensor,
     pub edge_attrs: EagerTensor,
     pub edge_feats: EagerTensor,
 }
 impl Embedding {
     pub fn new(
-        molecule: &Molecule,
+        structure: &Structure,
         runtime: &Arc<EagerRuntime>,
         model: &Model,
         engine: &mut CpuEngine,
     ) -> Result<Self, Box<dyn Error>> {
-        let num_i = molecule.num_atoms; // N_atoms in the paper
+        let num_i = structure.num_atoms; // N_atoms in the paper
 
         // `indices[i]` gives the index of the element of the ith atom.
         //
@@ -46,6 +46,8 @@ impl Embedding {
         // Throughout the code, this engine uses this `indices` and gathers
         // where mace-torch uses one-hot representation and matmuls.
         // The both methods are mathematically equivalent, so that won’t affect the result.
+        //
+        // Ref: mace.data.atomic_data.AtomicData
         let indices = {
             let periodic_table = "
                 H                                                                                            He
@@ -58,20 +60,20 @@ impl Embedding {
                 ";
             let element_symbols = periodic_table.split_whitespace();
 
-            let mut element_symbol_to_atomic_number = HashMap::new();
+            let mut element_symbols_to_atomic_numbers = HashMap::new();
             for (element_symbol, atomic_number) in zip(element_symbols, 1..) {
-                element_symbol_to_atomic_number
+                element_symbols_to_atomic_numbers
                     .insert(String::from(element_symbol), atomic_number as i64);
             }
 
-            let atomic_number_to_z: HashMap<i64, i64> = model
+            let atomic_numbers_to_indices: HashMap<i64, i64> = model
                 .atomic_numbers
                 .iter()?
                 .enumerate()
                 .map(|(indices, atomic_number)| (*atomic_number, indices as i64))
                 .collect();
 
-            let property = molecule
+            let property = structure
                 .get_property("species")
                 .ok_or("property `species` is missing")?;
 
@@ -82,11 +84,11 @@ impl Embedding {
 
             let mut colmaj = Vec::new();
             for element in species.iter() {
-                let atomic_number = element_symbol_to_atomic_number
+                let atomic_number = element_symbols_to_atomic_numbers
                     .get(element)
                     .ok_or(format!("the engine doesn’t recognize element {element:?}"))?;
 
-                let indices = atomic_number_to_z.get(atomic_number).ok_or(format!(
+                let indices = atomic_numbers_to_indices.get(atomic_number).ok_or(format!(
                     "the model doesn’t support element {element:?} (atomic number {atomic_number})"
                 ))?;
                 colmaj.push(*indices);
@@ -97,10 +99,8 @@ impl Embedding {
 
         // `indices[:, i]` gives the position of the ith atom.
         // The 0th dimension (size 3) stores (x,y,z) in ångstroms.
-        //
-        // 𝒓_𝑖 in the paper
         let positions = {
-            let property = molecule
+            let property = structure
                 .get_property("pos")
                 .ok_or("property `pos` is missing")?;
 
@@ -110,7 +110,7 @@ impl Embedding {
             };
 
             let positions = Tensor::from_vec_col_major(vec![3, num_i], pos.clone())?;
-            runtime.variable_from(positions)? // [3 (x,y,z), num_i]
+            runtime.variable_from(positions)? // [3 (x,y,z), num_i] // 𝒓_𝑖 in the paper
         };
 
         // All atom pairs within the cutoff radius.
@@ -122,11 +122,13 @@ impl Embedding {
         //
         // The physical quantities doesn’t depend on how I number the edges, so that’s fine.
         //
+        // Ref: mace.data.neighborhood
+        //
         // TODO: Periodic boundary condition
-        let (num_e, edge_index_send, edge_index_recv) = {
+        let (num_e, edge_indices_send, edge_indices_recv) = {
             let mut num_e = 0;
-            let mut edge_index_send_colmaj = Vec::new();
-            let mut edge_index_recv_colmaj = Vec::new();
+            let mut edge_indices_send_colmaj = Vec::new();
+            let mut edge_indices_recv_colmaj = Vec::new();
 
             for index_send in 0..num_i {
                 for index_recv in 0..num_i {
@@ -164,27 +166,29 @@ impl Embedding {
                     }
 
                     num_e += 1;
-                    edge_index_send_colmaj.push(index_send as i32);
-                    edge_index_recv_colmaj.push(index_recv as i32);
+                    edge_indices_send_colmaj.push(index_send as i32);
+                    edge_indices_recv_colmaj.push(index_recv as i32);
                 }
             }
 
-            let edge_index_send = Tensor::from_vec_col_major(vec![num_e], edge_index_send_colmaj)?;
-            let edge_index_recv = Tensor::from_vec_col_major(vec![num_e], edge_index_recv_colmaj)?;
+            let edge_indices_send =
+                Tensor::from_vec_col_major(vec![num_e], edge_indices_send_colmaj)?;
+            let edge_indices_recv =
+                Tensor::from_vec_col_major(vec![num_e], edge_indices_recv_colmaj)?;
 
             (
-                num_e,
-                runtime.constant_from(edge_index_send)?, // [num_e]
-                runtime.constant_from(edge_index_recv)?, // [num_e]
+                num_e,                                     // N_edges in the paper
+                runtime.constant_from(edge_indices_send)?, // [num_e]
+                runtime.constant_from(edge_indices_recv)?, // [num_e]
             )
         };
 
-        // mace.modules.utils.get_edge_vectors_and_lengths
+        // Ref: mace.modules.utils.get_edge_vectors_and_lengths
         let (lengths, unit_vectors) = {
             let vectors = runtime.with_eager_session(engine, |session| {
                 let positions_send = session.gather(
                     &positions,
-                    &edge_index_send,
+                    &edge_indices_send,
                     GatherConfig {
                         offset_dims: vec![0],
                         collapsed_slice_dims: vec![1],
@@ -196,7 +200,7 @@ impl Embedding {
 
                 let positions_recv = session.gather(
                     &positions,
-                    &edge_index_recv,
+                    &edge_indices_recv,
                     GatherConfig {
                         offset_dims: vec![0],
                         collapsed_slice_dims: vec![1],
@@ -221,9 +225,9 @@ impl Embedding {
             (lengths, unit_vectors)
         };
 
-        // mace.modules.blocks.RadialEmbeddingBlock
+        // Ref: mace.modules.blocks.RadialEmbeddingBlock
         let edge_feats = runtime.with_eager_session(engine, |session| {
-            // mace.modules.radial.PolynomialCutoff
+            // Ref: mace.modules.radial.PolynomialCutoff
             let cutoff = {
                 let r_over_r_max = session.scale_real(&lengths, 1.0 / model.r_max)?; // [1, num_e]
 
@@ -249,7 +253,7 @@ impl Embedding {
                 session.sub(&a, &b)? // [1, num_e] // 𝑢 in the DimeNet paper
             };
 
-            // mace.modules.radial.BesselBasis
+            // Ref: mace.modules.radial.BesselBasis
             let radial = {
                 let bessel_weights = Tensor::from_vec_col_major(
                     vec![model.num_n, 1],
@@ -268,7 +272,7 @@ impl Embedding {
             session.mul(&radial, &cutoff) // [num_n, num_e] // 𝑗^𝑛_0 in the notebook
         })?;
 
-        // o3.ShpericalHarmonics
+        // Ref: o3.ShpericalHarmonics
         let edge_attrs = runtime.with_eager_session(engine, |session| {
             // Cartesian components of `unit_vectors`
             let x = session.slice(
@@ -416,8 +420,8 @@ impl Embedding {
 
             indices,
             positions,
-            edge_index_send,
-            edge_index_recv,
+            edge_indices_send,
+            edge_indices_recv,
             edge_attrs,
             edge_feats,
         })

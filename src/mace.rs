@@ -11,7 +11,7 @@ use tenferro_tensor::DType;
 use crate::e3::EagerE3Ops;
 use crate::embedding::Embedding;
 use crate::model::{Layer, Model};
-use crate::xyz::{Molecule, Property};
+use crate::xyz::{Property, Structure};
 
 macro_rules! _tshow {
     ($tensor:ident) => {
@@ -35,14 +35,14 @@ macro_rules! _tshow {
 const SILU_NORMALIZATION: f64 = 1.679_176_792_398_941_8; // [16, num_k, num_i]
 
 pub fn run(
-    molecules: &mut [Molecule], // [16, num_k, num_i]
+    molecules: &mut [Structure], // [16, num_k, num_i]
     tensors: &mut HashMap<String, Tensor>,
 ) -> Result<(), Box<dyn Error>> {
     let runtime = EagerRuntime::new()?;
     let model = Model::new(tensors, &runtime)?;
     let mut engine = CpuEngine::serial();
-    for molecule in molecules.iter_mut() {
-        evaluate(&mut *molecule, &runtime, &model, &mut engine)?;
+    for structure in molecules.iter_mut() {
+        evaluate(&mut *structure, &runtime, &model, &mut engine)?;
     }
     Ok(())
 }
@@ -52,12 +52,12 @@ pub fn run(
 
 // mace.modules.models.ScaleShiftMACE
 fn evaluate(
-    molecule: &mut Molecule,
+    structure: &mut Structure,
     runtime: &Arc<EagerRuntime>,
     model: &Model,
     engine: &mut CpuEngine,
 ) -> Result<(), Box<dyn Error>> {
-    let embedding = Embedding::new(molecule, runtime, model, engine)?;
+    let embedding = Embedding::new(structure, runtime, model, engine)?;
 
     // E^(0) in the paper
     // mace.modules.blocks.AtomicEnergiesBlock
@@ -255,7 +255,7 @@ fn evaluate(
         let value: f64 = *total_energy.into_value()?.get(&[])?;
         let value = format!("{:?}", value);
 
-        molecule.key_value_pairs.push((key, value));
+        structure.key_value_pairs.push((key, value));
     }
     {
         let key = String::from("MACE_forces");
@@ -263,7 +263,7 @@ fn evaluate(
         let (_, colmaj) = forces.into_vec_col_major()?;
         let property = Property::Real(colmaj);
 
-        molecule.properties.push((key, property));
+        structure.properties.push((key, property));
     }
     {
         let key = String::from("MACE_node_energies");
@@ -271,7 +271,7 @@ fn evaluate(
         let (_, colmaj) = node_energy.into_value()?.into_vec_col_major()?;
         let property = Property::Real(colmaj);
 
-        molecule.properties.push((key, property));
+        structure.properties.push((key, property));
     }
 
     Ok(())
@@ -597,7 +597,7 @@ fn calculate_interaction(
         let h_tilde = session.gather(
             // node_feats: 'operand' in the XLA documentation
             &e_node_feats,
-            &embedding.edge_index_send, // 'start_indices'
+            &embedding.edge_indices_send, // 'start_indices'
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -1042,18 +1042,18 @@ fn calculate_interaction(
         // `message` [2048, num_i] is the return value of `mace.tools.scatter_sum`.
         // `scatter_sum` takes tensor arguments:
         //  - `src=mji` [2048, num_e(130)]
-        //  - `index=edge_index[1]` [num_e(130)]
+        //  - `index=edge_indices[1]` [num_e(130)]
         //  - `dim=0`
         //  - `dim_size=node_feats.shape[0]`, which is num_i(12).
 
         // scatter
         // docs.rs tenferro-runtime: What is the "`scatter` tests`?
 
-        // edge_index_recv [num_e] -> i
+        // edge_indices_recv [num_e] -> i
         // src [num_k * 16, num_e]
         // message [num_k * 16 (:= num_j), num_i]
         //
-        // message[j, i] = ∑_e src[j, e] δ(edge_index_recv[e], i)
+        // message[j, i] = ∑_e src[j, e] δ(edge_indices_recv[e], i)
 
         let indices = session.constant_from(Tensor::zeros(
             DType::F64,
@@ -1066,7 +1066,7 @@ fn calculate_interaction(
         // Sum over j in Eq. (8) in the paper
         let message = session.scatter(
             &indices,
-            &embedding.edge_index_recv,
+            &embedding.edge_indices_recv,
             &e_mji,
             ScatterConfig {
                 update_window_dims: vec![0],
@@ -1223,25 +1223,25 @@ mod test {
         let runtime = EagerRuntime::new().unwrap();
         let model = Model::new(&mut tensors, &runtime).unwrap();
         let mut engine = CpuEngine::serial();
-        for molecule in molecules.iter_mut() {
-            evaluate(&mut *molecule, &runtime, &model, &mut engine).unwrap();
+        for structure in molecules.iter_mut() {
+            evaluate(&mut *structure, &runtime, &model, &mut engine).unwrap();
 
             // ase, the package that mace-torch uses to write .xyz, writes properties with 8 digits
             // after the decimal point.
             let epsilon = 1e-8;
 
-            let my_energy: f64 = molecule.get_value("MACE_energy").unwrap().parse().unwrap();
-            let oracle_energy: f64 = molecule.get_value("energy").unwrap().parse().unwrap();
+            let my_energy: f64 = structure.get_value("MACE_energy").unwrap().parse().unwrap();
+            let oracle_energy: f64 = structure.get_value("energy").unwrap().parse().unwrap();
             assert!(
                 (my_energy - oracle_energy).abs() < epsilon,
                 "{my_energy} {oracle_energy}"
             );
 
-            let my_forces = match molecule.get_property("MACE_forces").unwrap() {
+            let my_forces = match structure.get_property("MACE_forces").unwrap() {
                 Property::Real(my_forces) => my_forces,
                 _ => panic!(),
             };
-            let oracle_forces = match molecule.get_property("forces").unwrap() {
+            let oracle_forces = match structure.get_property("forces").unwrap() {
                 Property::Real(oracle_forces) => oracle_forces,
                 _ => panic!(),
             };
@@ -1252,11 +1252,11 @@ mod test {
                 );
             }
 
-            let my_energies = match molecule.get_property("MACE_node_energies").unwrap() {
+            let my_energies = match structure.get_property("MACE_node_energies").unwrap() {
                 Property::Real(my_energies) => my_energies,
                 _ => panic!(),
             };
-            let oracle_energies = match molecule.get_property("energies").unwrap() {
+            let oracle_energies = match structure.get_property("energies").unwrap() {
                 Property::Real(oracle_energies) => oracle_energies,
                 _ => panic!(),
             };
