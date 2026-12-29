@@ -59,66 +59,6 @@ fn evaluate(
 ) -> Result<(), Box<dyn Error>> {
     let embedding = Embedding::new(structure, runtime, model, engine)?;
 
-    // Then I have to learn from the e3nn source code.
-    // I want to put breakpoints and prints in e3nn source code.
-    // However, e3nn is outside the mace project.
-    // So follow this:
-    //
-    // 1. Download a copy of e3nn version 0.4.4. Goto the e3nn repo, select v0.4.4 tag, download, and extract (unzip) it.
-    // 2. Change a line in mace's setup.cfg: `e3nn==0.4.4` to `e3nn @ file:://path/to/e3nn-0.4.4`.
-    // 3. Inside mace's root dir, run `uv pip install -e ".[dev]" (see https://github.com/ACEsuit/mace#development)
-    // 4. Change something on my local copy of e3nn-0.4.4.
-    //    then run `uv pip install --force-reinstall "e3nn @ file://path/to/e3nn-0.4.4" && uv run mace_eval_configs ...`.
-    //    What I changed in the local copy applies!
-    // 5. Repeat until I understand and port into my rust code what e3nn does.
-
-    // The tensor calculation of `Linear` seems to be "compiled" (graphed) by _codegen_linear.
-
-    // [I'm writing about e3nn/e3nn/o3/_linear.py...]
-    // graph_mod (= self._compiled_main) is named graphmod_out inside _codegen_linear and is instance of `torch.fx.GraphModule`.
-    // According to the result of `dir(self._compiled_main)`, `GraphModule` have `code`
-    // and according to Pytorch Doc (https://docs.pytorch.org/docs/main/fx.html#torch.fx.GraphModule.code) it's
-    // a Python script in str form!
-    // `print(self._compiled_main.code)` and I now see a python script!
-    //
-    // Then I copy the printed python script into the code before `self._compiled_main(features, weight, bias)`.
-    //
-    // Problems...
-    // - `print(self._compiled_main.code)` gives `_0 = __torch__.torch.functional.___torch_mangle_0.tensordot`. What is this?
-    // - It gives `torch.size` but I don't find `torch.size` in the official pytorch doc (v2.15.0)... What is this??? THere is `torch.Size` though.
-    // - It gives `torch.slice` so I searched the official PyTorch doc (v2.15) then there is no `torch.slice`
-    //   but `torch.slice_{copy,inverse,scatter}` are there; I clicked on `torch.slice_copy` and it says "Performs the same operation as torch.slice() [...]".
-    //   Isn't there `torch.slice`!?
-    // - It gives `torch.add` with the second arguments of it being a Python `list`. And Python complains it for `TypeError`.
-    // Is self._compiled_main.code really a valid Python code?? Perhaps it's just a pseudocode? Perhaps it generates code for an older version of PyTorch?
-    //
-    // https://docs.pytorch.org/docs/2.15/fx.html#debugging-the-generated-code
-    //
-    // Succeded to get the same tensor as `_compiled_main` with the generated code (`_compiled_main.code`)!
-    // Replace as follows...
-    // - `__torch__.torch.functional.___torch_mangle_0.tensordot` -> `torch.tensordot`
-    // - `torch.size(x)` -> `x.size()`
-    // - `torch.slice(getattr_1, 0, -1)`, for example -> `getattr_1[0]`
-    // - `_1 = torch_slice(reshape_2, 0, 0, <whatever?>)` -> just `_1 = reshape_2`
-    //   922...807 = 1 << 63)
-    // - `torch.add(getitem, [128])`, for example -> `[getitem, 128]` (Use Python's list! Calling it `add` confused me VERY much! It was no tensor addition at all; It's more like tensor cat!)
-    //   Or torch.add(getattr_4, [-1]) -> `[*getitem, -1]` (2026-12-09)
-    // - `annotate(List[int], [])` -> `[]` (2026-12-06)
-    // - !!!!! `torch.expand(empty, getitem2)` -> `empty.expand(1, 1, getitem2)` add 1's accodingly! (in this case getitem2 is the size of 3rd dimension) (2026-12-06)
-    //   => I was wrong. `torch.expand(empty, getitem2)` -> `empty.expand(getitem2)`; Do not add 1's! (2026-12-10)
-    // - `torch.broadcast_tensors([expand, expand_1])` -> remove `[` and `]`. (2026-12-06)
-    // - `torch.broatcast_to(x1, add)` -> change `add` to `tuple(add)`. (2026-12-06)
-    // - ```
-    //   _2 = torch.slice(reshape_1, 0, 0, 922...807)
-    //   getitem_7 = torch.slice(_3, 1, 4, 9)
-    //   ```
-    //    |
-    //    V
-    //   ```
-    //   getitem_7 = reshape_1[:, 4:9]
-    //   ```
-    //   (2026-12-09)
-
     // mace.modules.blocks.LinearNodeEmbeddingBlock
     let node_feats_0 = runtime.with_eager_session(engine, |session| {
         let weight = &model.node_embedding_linear_weight; // [num_k*num_z]
