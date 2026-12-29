@@ -253,46 +253,56 @@ fn message_pass(
 
     // “∑ 𝑊 ℎ” in Eq. (8) in the paper
     // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.linear_up
-    let h_tilde = runtime.with_eager_session(engine, |session| {
-        let weight = &layer.linear_up_weight; // [num_k*num_k]
+    let node_feats = runtime.with_eager_session(engine, |session| {
+        let node_feats_shape = node_feats.tensor_read().as_tensor().unwrap().shape();
 
-        let e_node_feats =
-            if weight.tensor_read().as_tensor().unwrap().shape()[0] == model.num_k * model.num_k {
-                session.e3_linear(
-                    node_feats,
-                    &layer.linear_up_weight,
-                    &[model.num_k],
-                    &[model.num_k],
-                    embedding.num_i,
-                )? // [num_k×0o, num_i]
-            } else if weight.tensor_read().as_tensor().unwrap().shape()[0]
-                == 2 * model.num_k * model.num_k
-            {
-                session.e3_linear(
-                    node_feats,
-                    &layer.linear_up_weight,
-                    &[model.num_k, model.num_k],
-                    &[model.num_k, model.num_k],
-                    embedding.num_i,
-                )? // [num_k×0o⊕num_k×1e, num_i]
-            } else {
-                panic!();
-            };
+        if node_feats_shape == [model.num_k, embedding.num_i] {
+            // 1Kx0e (node_feats_irreps) -> 1Kx0e (edge_irreps)
 
-        session.gather(
-            &e_node_feats,
-            &embedding.edge_indices_send,
-            GatherConfig {
-                offset_dims: vec![0],
-                collapsed_slice_dims: vec![1],
-                start_index_map: vec![1],
-                index_vector_dim: 1,
-                slice_sizes: vec![
-                    e_node_feats.tensor_read().as_tensor().unwrap().shape()[0],
-                    1,
-                ],
-            },
-        ) // [num_k, num_e] or [4*num_k, num_e]
+            let node_feats = session.e3_linear(
+                node_feats, // [1Kx0e, num_i]
+                &layer.linear_up_weight,
+                &[model.num_k],
+                &[model.num_k],
+                embedding.num_i,
+            )?; // [1Kx0e, num_i]
+
+            session.gather(
+                &node_feats,
+                &embedding.edge_indices_send,
+                GatherConfig {
+                    offset_dims: vec![0],
+                    collapsed_slice_dims: vec![1],
+                    start_index_map: vec![1],
+                    index_vector_dim: 1,
+                    slice_sizes: vec![model.num_k, 1],
+                },
+            ) // [1Kx0e, num_e]
+        } else if node_feats_shape == [4 * model.num_k, embedding.num_i] {
+            // 1Kx0e+1Kx1o (node_feats_irreps) -> 1Kx0e+1Kx1o (edge_irreps)
+
+            let node_feats = session.e3_linear(
+                node_feats, // [1Kx0e+1Kx1o, num_i]
+                &layer.linear_up_weight,
+                &[model.num_k, model.num_k],
+                &[model.num_k, model.num_k],
+                embedding.num_i,
+            )?; // [1Kx0e+1Kx1o, num_i]
+
+            session.gather(
+                &node_feats,
+                &embedding.edge_indices_send,
+                GatherConfig {
+                    offset_dims: vec![0],
+                    collapsed_slice_dims: vec![1],
+                    start_index_map: vec![1],
+                    index_vector_dim: 1,
+                    slice_sizes: vec![4 * model.num_k, 1],
+                },
+            ) // [1Kx0e+1Kx1o, num_e]
+        } else {
+            unimplemented!();
+        } // [edge_irreps, num_e]
     })?;
 
     // 𝑅^(𝑡)_𝑘𝑙₁𝑙₂𝑙₃ in Eq. (8) in the paper.
@@ -326,23 +336,27 @@ fn message_pass(
     // “𝑅 𝑌 ∑ 𝑊 ℎ” in Eq. (8) in the paper
     // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.conv_tp
     let mji = runtime.with_eager_session(engine, |session| {
-        if layer.conv_tp_compiled_main_left_right_w3j_1_1_2.is_some() {
+        let node_feats_shape = node_feats.tensor_read().as_tensor().unwrap().shape();
+
+        if node_feats_shape == [4 * model.num_k, embedding.num_e] {
             session.e3_product_24(
-                &h_tilde,
+                &node_feats,
                 &embedding.edge_attrs,
                 &tp_weights,
                 model.num_k,
                 embedding.num_e,
                 layer,
             )
-        } else {
+        } else if node_feats_shape == [model.num_k, embedding.num_e] {
             session.e3_product_14(
-                &h_tilde,
+                &node_feats,
                 &embedding.edge_attrs,
                 &tp_weights,
                 model.num_k,
                 embedding.num_e,
             )
+        } else {
+            unimplemented!();
         }
     })?;
 
@@ -373,7 +387,6 @@ fn message_pass(
     // 𝐴^(𝑡)_𝑖,𝑘𝑙₃𝑚₃ in the paper
     // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.{linear,reshape}
     let node_feats_a = runtime.with_eager_session(engine, |session| {
-        // self.linear(message) / self.avg_num_neighbors
         let message = if message.tensor_read().as_tensor().unwrap().shape()[0] == 40 * model.num_k {
             session.e3_linear(
                 &message,
@@ -386,7 +399,7 @@ fn message_pass(
                 ],
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 embedding.num_i,
-            )? // [128×0e⊕128×1o⊕128×2e⊕128×3o, num_i]
+            )? // [1Kx0e+1Kx1o+1Kx2e+1Kx3o, num_i]
         } else {
             session.e3_linear(
                 &message,
@@ -394,7 +407,7 @@ fn message_pass(
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 &[model.num_k, model.num_k, model.num_k, model.num_k],
                 embedding.num_i,
-            )? // [128×0e⊕128×1o⊕128×2e⊕128×3o, num_i]
+            )? // [1Kx0e+1Kx1o+1Kx2e+1Kx3o, num_i]
         };
 
         let message = session.div(&message, &layer.avg_num_neighbors)?; // [16, num_k, num_i]
