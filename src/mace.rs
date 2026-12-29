@@ -513,39 +513,40 @@ fn calculate_interaction(
     runtime: &Arc<EagerRuntime>,
     model: &Model,
 ) -> tenferro_ad::Result<EagerTensor> {
-    runtime.with_eager_session(engine, |session| {
+    let e_node_feats = runtime.with_eager_session(engine, |session| {
         // In the reference implementation (pytorch mace),
         // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
         // which is defined in mace/modules/blocks.py.
 
         let weight = &layer.linear_up_weight; // [num_k*num_k]
 
-        let e_node_feats =
-            if weight.tensor_read().as_tensor().unwrap().shape()[0] == model.num_k * model.num_k {
-                session.e3_linear(
-                    e_node_feats,
-                    weight,
-                    &[model.num_k],
-                    &[model.num_k],
-                    embedding.num_i,
-                )? // [num_k×0o, num_i]
-            } else if weight.tensor_read().as_tensor().unwrap().shape()[0]
-                == 2 * model.num_k * model.num_k
-            {
-                session.e3_linear(
-                    e_node_feats,
-                    weight,
-                    &[model.num_k, model.num_k],
-                    &[model.num_k, model.num_k],
-                    embedding.num_i,
-                )? // [num_k×0o⊕num_k×1e, num_i]
-            } else {
-                panic!();
-            };
+        if weight.tensor_read().as_tensor().unwrap().shape()[0] == model.num_k * model.num_k {
+            session.e3_linear(
+                e_node_feats,
+                weight,
+                &[model.num_k],
+                &[model.num_k],
+                embedding.num_i,
+            ) // [num_k×0o, num_i]
+        } else if weight.tensor_read().as_tensor().unwrap().shape()[0]
+            == 2 * model.num_k * model.num_k
+        {
+            session.e3_linear(
+                e_node_feats,
+                weight,
+                &[model.num_k, model.num_k],
+                &[model.num_k, model.num_k],
+                embedding.num_i,
+            ) // [num_k×0o⊕num_k×1e, num_i]
+        } else {
+            panic!();
+        }
+    })?;
 
+    let h_tilde = runtime.with_eager_session(engine, |session| {
         // The sum over tilde-k in Eq. (8) in the paper
         // h_tilde in the notebook
-        let h_tilde = session.gather(
+        session.gather(
             // node_feats: 'operand' in the XLA documentation
             &e_node_feats,
             &embedding.edge_indices_send, // 'start_indices'
@@ -559,8 +560,10 @@ fn calculate_interaction(
                     1,
                 ], // 'slice_sizes'
             },
-        )?; // [num_k, num_e] or [4*num_k, num_e]
+        ) // [num_k, num_e] or [4*num_k, num_e]
+    })?;
 
+    let e_tp_weights = runtime.with_eager_session(engine, |session| {
         // ==== 2026-12-03 ====
 
         // ---- Port `tp_weights` ----
@@ -614,56 +617,58 @@ fn calculate_interaction(
         let x = session.einsum(&[&e_w2, &x], "Ww,we->We")?;
         let x = session.silu(&x)?;
         let x = session.scale_real(&x, SILU_NORMALIZATION)?;
-        let e_tp_weights = session.einsum(&[&e_w3, &x], "αw,we->αe")?; // [num_k*num_q, num_e]; R in the paper
+        session.einsum(&[&e_w3, &x], "αw,we->αe") // [num_k*num_q, num_e]; R in the paper
         // num_q=4  for the 1st layer (medium)
         // num_q=10 for the 2nd layer (medium)
         // e_tp_weights.tensor_read().as_tensor().unwrap().print().unwrap();
         // 2nd layer OK (medium)
+    })?;
 
-        // ---- Port `mji` ----
+    // ---- Port `mji` ----
 
-        // In the official implementation (mace-torch):
-        // `mji` is the output tensor of `self.conv_tp`.
-        // `self.conv_tp` is an instance of `mace.modules.wrapper_ops.TensorProduct`.
-        // If I don't use cuda cuEQ or OEQ, `mace.modules.wrapper_ops.TensorProduct` is `e3nn.o3.TensorProduct`.
-        // `e3nn.o3.TensorProduct` is defined in `e3nn/o3/_tensor_product/_tensor_product.py`.
+    // In the official implementation (mace-torch):
+    // `mji` is the output tensor of `self.conv_tp`.
+    // `self.conv_tp` is an instance of `mace.modules.wrapper_ops.TensorProduct`.
+    // If I don't use cuda cuEQ or OEQ, `mace.modules.wrapper_ops.TensorProduct` is `e3nn.o3.TensorProduct`.
+    // `e3nn.o3.TensorProduct` is defined in `e3nn/o3/_tensor_product/_tensor_product.py`.
 
-        // About the docs.rs of `CoreOps::gather`, where is "the gather test"?
-        //
-        // https://docs.pytorch.org/docs/2.14/generated/torch.gather.html
-        // https://openxla.org/xla/operation_semantics#gather
-        // https://openxla.org/stablehlo/spec#gather
+    // About the docs.rs of `CoreOps::gather`, where is "the gather test"?
+    //
+    // https://docs.pytorch.org/docs/2.14/generated/torch.gather.html
+    // https://openxla.org/xla/operation_semantics#gather
+    // https://openxla.org/stablehlo/spec#gather
 
-        // put `print(self._compiled_main_left_right.code) in `forward`
+    // put `print(self._compiled_main_left_right.code) in `forward`
 
-        // ==== 2026-12-09 ====
+    // ==== 2026-12-09 ====
 
-        // ==== 2026-12-10 ====
+    // ==== 2026-12-10 ====
 
-        // The sum over j in Eq. (8) in the paper
+    // The sum over j in Eq. (8) in the paper
 
-        // ```py
-        // # mace/modules/blocks.py RealAgnosticResidualInteractionBlock
-        // print(self.conv_tp)
-        // ```
-        //
-        // 1st layer (small):  128x0e               x 1x0e+1x1o+1x2e+1x3o -> 128x0e+128x1o+128x2e+128x3o
-        // 2nd layer (small):  128x0e               x 1x0e+1x1o+1x2e+1x3o -> 128x0e+128x1o+128x2e+128x3o
-        //
-        // 1st layer (medium): 128x0e               x 1x0e+1x1o+1x2e+1x3o -> 128x0e+128x1o+128x2e+128x3o
-        // 2nd layer (medium): 128x0e+128x1o        x 1x0e+1x1o+1x2e+1x3o -> 256x0e+384x1o+384x2e+256x3o
-        //
-        // 1st layer (large):  128x0e               x 1x0e+1x1o+1x2e+1x3o -> 128x0e+128x1o+128x2e+128x3o
-        // 2nd layer (large):  128x0e+128x1o+128x2e x 1x0e+1x1o+1x2e+1x3o -> 384x0e+640x1o+640x2e+512x3o
-        //
-        // TODO:
-        // Can these "irreps" information be inferred from tensor shapes?
-        // Should I pull this "irreps" information from .model
-        // and store it to .safetensors as metadata?
+    // ```py
+    // # mace/modules/blocks.py RealAgnosticResidualInteractionBlock
+    // print(self.conv_tp)
+    // ```
+    //
+    // 1st layer (small):  128x0e               x 1x0e+1x1o+1x2e+1x3o -> 128x0e+128x1o+128x2e+128x3o
+    // 2nd layer (small):  128x0e               x 1x0e+1x1o+1x2e+1x3o -> 128x0e+128x1o+128x2e+128x3o
+    //
+    // 1st layer (medium): 128x0e               x 1x0e+1x1o+1x2e+1x3o -> 128x0e+128x1o+128x2e+128x3o
+    // 2nd layer (medium): 128x0e+128x1o        x 1x0e+1x1o+1x2e+1x3o -> 256x0e+384x1o+384x2e+256x3o
+    //
+    // 1st layer (large):  128x0e               x 1x0e+1x1o+1x2e+1x3o -> 128x0e+128x1o+128x2e+128x3o
+    // 2nd layer (large):  128x0e+128x1o+128x2e x 1x0e+1x1o+1x2e+1x3o -> 384x0e+640x1o+640x2e+512x3o
+    //
+    // TODO:
+    // Can these "irreps" information be inferred from tensor shapes?
+    // Should I pull this "irreps" information from .model
+    // and store it to .safetensors as metadata?
 
-        // ~~~~ slices of x2 ~~~~
+    // ~~~~ slices of x2 ~~~~
 
-        let e_mji = if layer.conv_tp_compiled_main_left_right_w3j_1_1_2.is_some() {
+    let e_mji = if layer.conv_tp_compiled_main_left_right_w3j_1_1_2.is_some() {
+        runtime.with_eager_session(engine, |session| {
             // 128x0e+128x1o x 1x0e+1x1o+1x2e+1x3o -> 256x0e+384x1o+384x2e+256x3o
 
             let w3j_1_2_1 = &layer.conv_tp_compiled_main_left_right_w3j_1_2_1;
@@ -874,117 +879,21 @@ fn calculate_interaction(
             // - If the product of the numbers before "e" or "o" does not conserve between LHS and RHS,
             //   "w3j" is used (e.g. LHS 128x1o x 1x2e (prod 2) and RHS 128x3o (3) have w3j_1_"2"_"3" between them).
 
-            session.concatenate(&[c0, c1, c2, c3, c4, c5, c6, c7, c8, c9], 0)? // [num_k*40, num_e]
-        } else {
-            // 128x0e x 1x0e+1x1o+1x2e+1x3o -> 128x0e+128x1o+128x2e+128x3o
-
-            let a0 = session.slice(
+            session.concatenate(&[c0, c1, c2, c3, c4, c5, c6, c7, c8, c9], 0) // [num_k*40, num_e]
+        })?
+    } else {
+        runtime.with_eager_session(engine, |session| {
+            session.e3_product_14(
+                &h_tilde,
                 &embedding.edge_attrs,
-                SliceConfig {
-                    starts: vec![0, 0],
-                    limits: vec![1, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let a0_ = session.reshape(&a0, [1, embedding.num_e])?;
-
-            let a1 = session.slice(
-                &embedding.edge_attrs,
-                SliceConfig {
-                    starts: vec![1, 0],
-                    limits: vec![4, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let a1_ = session.reshape(&a1, [3, embedding.num_e])?;
-
-            let a2 = session.slice(
-                &embedding.edge_attrs,
-                SliceConfig {
-                    starts: vec![4, 0],
-                    limits: vec![9, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let a2_ = session.reshape(&a2, [5, embedding.num_e])?;
-
-            let a3 = session.slice(
-                &embedding.edge_attrs,
-                SliceConfig {
-                    starts: vec![9, 0],
-                    limits: vec![16, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let a3_ = session.reshape(&a3, [7, embedding.num_e])?;
-
-            // ~~~~ slices of w ~~~~
-
-            let b0 = session.slice(
                 &e_tp_weights,
-                SliceConfig {
-                    starts: vec![0, 0],
-                    limits: vec![model.num_k, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let b0_ = session.reshape(&b0, [model.num_k, embedding.num_e])?;
+                model.num_k,
+                embedding.num_e,
+            )
+        })?
+    };
 
-            let b1 = session.slice(
-                &e_tp_weights,
-                SliceConfig {
-                    starts: vec![model.num_k, 0],
-                    limits: vec![model.num_k * 2, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let b1_ = session.reshape(&b1, [model.num_k, embedding.num_e])?;
-
-            let b2 = session.slice(
-                &e_tp_weights,
-                SliceConfig {
-                    starts: vec![model.num_k * 2, 0],
-                    limits: vec![model.num_k * 3, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let b2_ = session.reshape(&b2, [model.num_k, embedding.num_e])?;
-
-            let b3 = session.slice(
-                &e_tp_weights,
-                SliceConfig {
-                    starts: vec![model.num_k * 3, 0],
-                    limits: vec![model.num_k * 4, embedding.num_e],
-                    strides: vec![1, 1],
-                },
-            )?;
-            let b3_ = session.reshape(&b3, [model.num_k, embedding.num_e])?;
-
-            // ~~~~ einsums ~~~~
-
-            // let c0 = session.einsum(&[&h_tilde, &b0_], "ke,ke->ke")?;
-            // let c0 = session.einsum(&[&c0, &a0_], "ke,me->mke")?;
-            let c0 = session.einsum(&[&h_tilde, &a0_, &b0_], "ke,me,ke->mke")?;
-            let c0 = session.reshape(&c0, [model.num_k, embedding.num_e])?;
-
-            // let c1 = session.einsum(&[&h_tilde, &b1_], "ke,ke->ke")?;
-            // let c1 = session.einsum(&[&c1, &a1_], "ke,me->mke")?;
-            let c1 = session.einsum(&[&h_tilde, &a1_, &b1_], "ke,me,ke->mke")?;
-            let c1 = session.reshape(&c1, [model.num_k * 3, embedding.num_e])?;
-
-            // let c2 = session.einsum(&[&h_tilde, &b2_], "ke,ke->ke")?;
-            // let c2 = session.einsum(&[&c2, &a2_], "ke,me->mke")?;
-            let c2 = session.einsum(&[&h_tilde, &a2_, &b2_], "ke,me,ke->mke")?;
-            let c2 = session.reshape(&c2, [model.num_k * 5, embedding.num_e])?;
-
-            // let c3 = session.einsum(&[&h_tilde, &b3_], "ke,ke->ke")?;
-            // let c3 = session.einsum(&[&c3, &a3_], "ke,me->mke")?;
-            let c3 = session.einsum(&[&h_tilde, &a3_, &b3_], "ke,me,ke->mke")?;
-            let c3 = session.reshape(&c3, [model.num_k * 7, embedding.num_e])?;
-
-            session.concatenate(&[&c0, &c1, &c2, &c3], 0)? // [num_k * 16, num_e]
-        };
-
+    runtime.with_eager_session(engine, |session| {
         // ==== 2026-11-11 ====
 
         // ---- Port `message` ----

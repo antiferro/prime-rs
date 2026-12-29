@@ -22,6 +22,22 @@ pub trait EagerE3Ops {
         output_sizes: &[usize],
         num_i: usize,
     ) -> tenferro_ad::Result<EagerTensor>;
+
+    /// Performs a special case of `e3nn.o3.TensorProduct`:
+    /// `1Kx0e x 1x0e+1x1o+1x2e+1x3o -> 1Kx0e+1Kx1o+1Kx2e+1Kx3o`
+    /// 1Kx0e x 1x0e -> 1K0e
+    /// 1Kx0e x 1x1o -> 1K1o
+    /// 1Kx0e x 1x2e -> 1K2e
+    /// 1Kx0e x 1x3o -> 1K3o
+    /// ```
+    fn e3_product_14(
+        &mut self,
+        input1: &EagerTensor,
+        input2: &EagerTensor,
+        weight: &EagerTensor,
+        num_k: usize,
+        num_e: usize,
+    ) -> tenferro_ad::Result<EagerTensor>;
 }
 impl<'a> EagerE3Ops for EagerSession<'a> {
     fn e3_linear(
@@ -72,5 +88,125 @@ impl<'a> EagerE3Ops for EagerSession<'a> {
 
         let sliced_outputs: Vec<_> = sliced_outputs.iter().collect();
         self.concatenate(&sliced_outputs, 0) // [num_l^2 * ∑_l output_sizes[l], num_i]
+    }
+
+    fn e3_product_14(
+        &mut self,
+        input1: &EagerTensor,
+        input2: &EagerTensor,
+        weight: &EagerTensor,
+        num_k: usize,
+        num_e: usize,
+    ) -> tenferro_ad::Result<EagerTensor> {
+        let input1_0e = self.slice(
+            input1,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![num_k, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let input1_0e = self.reshape(&input1_0e, [1, num_k, num_e])?;
+
+        let input2_0e = self.slice(
+            input2,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![1, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let input2_0e = self.reshape(&input2_0e, [1, 1, num_e])?;
+
+        let input2_1o = self.slice(
+            input2,
+            SliceConfig {
+                starts: vec![1, 0],
+                limits: vec![4, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let input2_1o = self.reshape(&input2_1o, [3, 1, num_e])?;
+
+        let input2_2e = self.slice(
+            input2,
+            SliceConfig {
+                starts: vec![4, 0],
+                limits: vec![9, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let input2_2e = self.reshape(&input2_2e, [5, 1, num_e])?;
+
+        let input2_3o = self.slice(
+            input2,
+            SliceConfig {
+                starts: vec![9, 0],
+                limits: vec![16, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let input2_3o = self.reshape(&input2_3o, [7, 1, num_e])?;
+
+        let weight_0e_0e = self.slice(
+            weight,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![num_k, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let weight_0e_0e = self.reshape(&weight_0e_0e, [num_k, num_e])?;
+
+        let weight_0e_1o = self.slice(
+            weight,
+            SliceConfig {
+                starts: vec![num_k, 0],
+                limits: vec![num_k * 2, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let weight_0e_1o = self.reshape(&weight_0e_1o, [num_k, num_e])?;
+
+        let weight_0e_2e = self.slice(
+            weight,
+            SliceConfig {
+                starts: vec![num_k * 2, 0],
+                limits: vec![num_k * 3, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let weight_0e_2e = self.reshape(&weight_0e_2e, [num_k, num_e])?;
+
+        let weight_0e_3o = self.slice(
+            weight,
+            SliceConfig {
+                starts: vec![num_k * 3, 0],
+                limits: vec![num_k * 4, num_e],
+                strides: vec![1, 1],
+            },
+        )?;
+        let weight_0e_3o = self.reshape(&weight_0e_3o, [num_k, num_e])?;
+
+        let output_0e_0e =
+            self.einsum(&[&input1_0e, &input2_0e, &weight_0e_0e], "1ke,m1e,ke->mke")?;
+        let output_0e_0e = self.reshape(&output_0e_0e, [num_k, num_e])?; // 0e
+
+        let output_0e_1o =
+            self.einsum(&[&input1_0e, &input2_1o, &weight_0e_1o], "1ke,m1e,ke->mke")?;
+        let output_0e_1o = self.reshape(&output_0e_1o, [3 * num_k, num_e])?; // 1o
+
+        let output_0e_2e =
+            self.einsum(&[&input1_0e, &input2_2e, &weight_0e_2e], "1ke,m1e,ke->mke")?;
+        let output_0e_2e = self.reshape(&output_0e_2e, [5 * num_k, num_e])?; // 2e
+
+        let output_0e_3o =
+            self.einsum(&[&input1_0e, &input2_3o, &weight_0e_3o], "1ke,m1e,ke->mke")?;
+        let output_0e_3o = self.reshape(&output_0e_3o, [7 * num_k, num_e])?; // 3o
+
+        self.concatenate(
+            &[&output_0e_0e, &output_0e_1o, &output_0e_2e, &output_0e_3o],
+            0,
+        ) // [16 * num_k, num_e]
     }
 }
