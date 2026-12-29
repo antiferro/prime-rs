@@ -81,7 +81,7 @@ fn evaluate(
         session.scale_real(&a, 1.0 / (model.num_z as f64).sqrt()) // [num_k × 1x0e, num_i]
     })?;
 
-    let node_feats_1 = message_passing(
+    let node_feats_1 = message_pass(
         &node_feats_0,
         &model.layers[0],
         &embedding,
@@ -90,7 +90,7 @@ fn evaluate(
         engine,
     )?; // [num_k × irreps_out_1, num_i]
 
-    let node_feats_2 = message_passing(
+    let node_feats_2 = message_pass(
         &node_feats_1,
         &model.layers[1],
         &embedding,
@@ -202,7 +202,7 @@ fn evaluate(
     Ok(())
 }
 
-fn message_passing(
+fn message_pass(
     node_feats: &EagerTensor,
     layer: &Layer,
     embedding: &Embedding,
@@ -210,43 +210,78 @@ fn message_passing(
     runtime: &Arc<EagerRuntime>,
     engine: &mut CpuEngine,
 ) -> Result<EagerTensor, Box<dyn Error>> {
-    let e_node_feats = runtime.with_eager_session(engine, |session| {
-        // In the reference implementation (pytorch mace),
-        // `interaction` (an item of `self.interactions`) is an instance of `RealAgnosticResidualInteractionBlock`,
-        // which is defined in mace/modules/blocks.py.
+    // “∑ 𝑊 ℎ” in Eq. (12) in the paper
+    // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.skip_tp
+    let sc = runtime.with_eager_session(engine, |session| {
+        let weight = &layer.skip_tp_weight; // [num_k*num_z*num_k]
+        let weight = session.reshape(weight, [model.num_k, model.num_z, model.num_k])?; // [num_k, num_z, num_k]
+        let weight = session.gather(
+            &weight,
+            &embedding.indices,
+            GatherConfig {
+                offset_dims: vec![0, 2],
+                collapsed_slice_dims: vec![1],
+                start_index_map: vec![1],
+                index_vector_dim: 1,
+                slice_sizes: vec![model.num_k, 1, model.num_k],
+            },
+        )?; // [num_k, num_i, num_k]
 
-        let weight = &layer.linear_up_weight; // [num_k*num_k]
+        let e_node_feats = session.slice(
+            node_feats,
+            SliceConfig {
+                starts: vec![0, 0],
+                limits: vec![model.num_k, embedding.num_i],
+                strides: vec![1, 1],
+            },
+        )?;
 
-        if weight.tensor_read().as_tensor().unwrap().shape()[0] == model.num_k * model.num_k {
-            session.e3_linear(
-                node_feats,
-                weight,
-                &[model.num_k],
-                &[model.num_k],
-                embedding.num_i,
-            ) // [num_k×0o, num_i]
-        } else if weight.tensor_read().as_tensor().unwrap().shape()[0]
-            == 2 * model.num_k * model.num_k
+        let sc = session.einsum(&[&e_node_feats, &weight], "ki,Kik->Ki")?; // [num_k, num_i]
+        let sc = session.scale_real(&sc, 1.0 / ((model.num_z * model.num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
+
+        if layer
+            .symmetric_contractions_contractions_1_weights_max
+            .is_some()
         {
-            session.e3_linear(
-                node_feats,
-                weight,
-                &[model.num_k, model.num_k],
-                &[model.num_k, model.num_k],
-                embedding.num_i,
-            ) // [num_k×0o⊕num_k×1e, num_i]
+            let zero = Tensor::zeros(DType::F64, vec![3 * model.num_k, embedding.num_i])?;
+            let zero = &session.constant_from(zero)?;
+            session.concatenate(&[&sc, zero], 0) // [4*num_k, num_i]
         } else {
-            panic!();
+            Ok(sc)
         }
     })?;
 
+    // “∑ 𝑊 ℎ” in Eq. (8) in the paper
+    // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.linear_up
     let h_tilde = runtime.with_eager_session(engine, |session| {
-        // The sum over tilde-k in Eq. (8) in the paper
-        // h_tilde in the notebook
+        let weight = &layer.linear_up_weight; // [num_k*num_k]
+
+        let e_node_feats =
+            if weight.tensor_read().as_tensor().unwrap().shape()[0] == model.num_k * model.num_k {
+                session.e3_linear(
+                    node_feats,
+                    &layer.linear_up_weight,
+                    &[model.num_k],
+                    &[model.num_k],
+                    embedding.num_i,
+                )? // [num_k×0o, num_i]
+            } else if weight.tensor_read().as_tensor().unwrap().shape()[0]
+                == 2 * model.num_k * model.num_k
+            {
+                session.e3_linear(
+                    node_feats,
+                    &layer.linear_up_weight,
+                    &[model.num_k, model.num_k],
+                    &[model.num_k, model.num_k],
+                    embedding.num_i,
+                )? // [num_k×0o⊕num_k×1e, num_i]
+            } else {
+                panic!();
+            };
+
         session.gather(
-            // node_feats: 'operand' in the XLA documentation
             &e_node_feats,
-            &embedding.edge_indices_send, // 'start_indices'
+            &embedding.edge_indices_send,
             GatherConfig {
                 offset_dims: vec![0],
                 collapsed_slice_dims: vec![1],
@@ -255,96 +290,89 @@ fn message_passing(
                 slice_sizes: vec![
                     e_node_feats.tensor_read().as_tensor().unwrap().shape()[0],
                     1,
-                ], // 'slice_sizes'
+                ],
             },
         ) // [num_k, num_e] or [4*num_k, num_e]
     })?;
 
-    let e_tp_weights = runtime.with_eager_session(engine, |session| {
-        // ==== 2026-12-03 ====
-
-        // ---- Port `tp_weights` ----
-
-        // `e3nn.nn.FullyConnectedNet`.
-        // Corresponds to the reference implementation'session (Python e3nn'session)
-        // `/ (self.h_in * self.var_in)**0.5`
-        let e_w0 = session.scale_real(
-            &layer.conv_tp_weights_layer0_weight,
-            1.0f64 / (model.num_n as f64).sqrt(),
+    // 𝑅^(𝑡)_𝑘𝑙₁𝑙₂𝑙₃ in Eq. (8) in the paper.
+    // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.conv_tp_weights
+    let tp_weights = runtime.with_eager_session(engine, |session| {
+        let a = session.einsum(
+            &[&layer.conv_tp_weights_layer0_weight, &embedding.edge_feats],
+            "wn,ne->we",
         )?;
-        let e_w1 = session.scale_real(
-            &layer.conv_tp_weights_layer1_weight,
-            1.0f64 / (model.num_w as f64).sqrt(),
-        )?;
-        let e_w2 = session.scale_real(
-            &layer.conv_tp_weights_layer2_weight,
-            1.0f64 / (model.num_w as f64).sqrt(),
-        )?;
-        let e_w3 = session.scale_real(
-            &layer.conv_tp_weights_layer3_weight,
-            1.0f64 / (model.num_w as f64).sqrt(),
-        )?;
+        let a = session.scale_real(&a, 1.0f64 / (model.num_n as f64).sqrt())?;
 
-        // ==== 2026-12-04 ====
+        let a = session.silu(&a)?;
+        let a = session.scale_real(&a, SILU_NORMALIZATION)?;
 
-        // R in the paper
-        let x = session.einsum(&[&e_w0, &embedding.edge_feats], "wn,ne->we")?;
-        let x = session.silu(&x)?;
-        let x = session.scale_real(&x, SILU_NORMALIZATION)?;
-        let x = session.einsum(&[&e_w1, &x], "Ww,we->We")?;
-        let x = session.silu(&x)?;
-        let x = session.scale_real(&x, SILU_NORMALIZATION)?;
-        let x = session.einsum(&[&e_w2, &x], "Ww,we->We")?;
-        let x = session.silu(&x)?;
-        let x = session.scale_real(&x, SILU_NORMALIZATION)?;
-        session.einsum(&[&e_w3, &x], "αw,we->αe") // [num_k*num_q, num_e]; R in the paper
+        let a = session.einsum(&[&layer.conv_tp_weights_layer1_weight, &a], "Ww,we->We")?;
+        let a = session.scale_real(&a, 1.0f64 / (model.num_w as f64).sqrt())?;
+
+        let a = session.silu(&a)?;
+        let a = session.scale_real(&a, SILU_NORMALIZATION)?;
+
+        let a = session.einsum(&[&layer.conv_tp_weights_layer2_weight, &a], "Ww,we->We")?;
+        let a = session.scale_real(&a, 1.0f64 / (model.num_w as f64).sqrt())?;
+
+        let a = session.silu(&a)?;
+        let a = session.scale_real(&a, SILU_NORMALIZATION)?;
+
+        let a = session.einsum(&[&layer.conv_tp_weights_layer3_weight, &a], "αw,we->αe")?;
+        session.scale_real(&a, 1.0f64 / (model.num_w as f64).sqrt())
     })?;
 
-    let e_mji = if layer.conv_tp_compiled_main_left_right_w3j_1_1_2.is_some() {
-        runtime.with_eager_session(engine, |session| {
+    // “𝑅 𝑌 ∑ 𝑊 ℎ” in Eq. (8) in the paper
+    // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.conv_tp
+    let mji = runtime.with_eager_session(engine, |session| {
+        if layer.conv_tp_compiled_main_left_right_w3j_1_1_2.is_some() {
             session.e3_product_24(
                 &h_tilde,
                 &embedding.edge_attrs,
-                &e_tp_weights,
+                &tp_weights,
                 model.num_k,
                 embedding.num_e,
                 layer,
             )
-        })?
-    } else {
-        runtime.with_eager_session(engine, |session| {
+        } else {
             session.e3_product_14(
                 &h_tilde,
                 &embedding.edge_attrs,
-                &e_tp_weights,
+                &tp_weights,
                 model.num_k,
                 embedding.num_e,
             )
-        })?
-    };
+        }
+    })?;
 
-    let node_feats_a = runtime.with_eager_session(engine, |session| {
+    // “∑ 𝑅 𝑌 ∑ 𝑊 ℎ” in Eq. (8) in the paper
+    // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock (scatter_sum)
+    let message = runtime.with_eager_session(engine, |session| {
         let indices = session.constant_from(Tensor::zeros(
             DType::F64,
             vec![
-                e_mji.tensor_read().as_tensor().unwrap().shape()[0],
+                mji.tensor_read().as_tensor().unwrap().shape()[0],
                 embedding.num_i,
             ],
         )?)?;
 
-        // Sum over j in Eq. (8) in the paper
-        let message = session.scatter(
+        session.scatter(
             &indices,
             &embedding.edge_indices_recv,
-            &e_mji,
+            &mji,
             ScatterConfig {
                 update_window_dims: vec![0],
                 inserted_window_dims: vec![1],
                 scatter_dims_to_operand_dims: vec![1],
                 index_vector_dim: 1,
             },
-        )?;
+        )
+    })?;
 
+    // 𝐴^(𝑡)_𝑖,𝑘𝑙₃𝑚₃ in the paper
+    // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.{linear,reshape}
+    let node_feats_a = runtime.with_eager_session(engine, |session| {
         // self.linear(message) / self.avg_num_neighbors
         let message = if message.tensor_read().as_tensor().unwrap().shape()[0] == 40 * model.num_k {
             session.e3_linear(
@@ -371,7 +399,6 @@ fn message_passing(
 
         let message = session.div(&message, &layer.avg_num_neighbors)?; // [16, num_k, num_i]
 
-        // Revived from commit 3f5b7d9
         // my rust port of `mace.modules.reshape_irreps`
         let a0 = session.slice(
             &message,
@@ -414,45 +441,10 @@ fn message_passing(
         session.concatenate(&[&a0, &a1, &a2, &a3], 0)
     })?;
 
-    let e_sc = runtime.with_eager_session(engine, |session| {
-        // `sc` is the result tensor of `self.skip_tp`.
-        // `self.skip_tp` is an instance of `mace.modules.wrapper_ops.FullyConnectedTensorProduct`.
-        // `mace.modules.wrapper_ops.FullyConnectedTensorProduct` is an wrapper around `e3nn.o3.FullyConnectedTensorProduct`
-        // (e3nn/o3/_tensor_product/_sub.py).
-        // `e3nn.o3.FullyConnectedTensorProduct` is a subclass of `e3nn.o3.TensorProduct`
-
-        // The second term of Eq. (12) in the paper
-        let weight = &layer.skip_tp_weight; // [num_k*num_z*num_k]
-        let weight = &session.reshape(weight, [model.num_k, model.num_z, model.num_k])?; // [num_k, num_z, num_k]
-        let weight =
-            &session.scale_real(weight, 1.0 / ((model.num_z * model.num_k) as f64).sqrt())?; // [num_k, num_z, num_k]
-        let weight = &session.gather(
-            weight,
-            &embedding.indices,
-            GatherConfig {
-                offset_dims: vec![0, 2],
-                collapsed_slice_dims: vec![1],
-                start_index_map: vec![1],
-                index_vector_dim: 1,
-                slice_sizes: vec![model.num_k, 1, model.num_k],
-            },
-        )?; // [num_k, num_i, num_k]
-
-        let e_node_feats = &session.slice(
-            node_feats,
-            SliceConfig {
-                starts: vec![0, 0],
-                limits: vec![model.num_k, embedding.num_i],
-                strides: vec![1, 1],
-            },
-        )?;
-
-        session.einsum(&[e_node_feats, weight], "ki,Kik->Ki") // [num_k, num_i]
-    })?;
-
-    let node_feats = runtime.with_eager_session(engine, |session| {
-        // Ref: mace/modules/symmetric_contraction.py
-
+    // 𝑚^(𝑡)_𝑖,𝑘𝐿𝑀 in the paper
+    // Ref: Eq. (11), Eq. (12), and Algorithm 1 in the paper
+    // Ref: mace.modules.blocks.EquivariantProductBasisBlock.symmetric_contractions
+    let result = runtime.with_eager_session(engine, |session| {
         let out1 = session.e3_product_0(
             &node_feats_a,
             &layer.symmetric_contractions_contractions_0_weights_max,
@@ -488,32 +480,29 @@ fn message_passing(
             };
 
         if e_node_feats.shape()[0] == model.num_k {
-            let result = session.e3_linear(
+            session.e3_linear(
                 &e_node_feats,
                 &layer.product_linear_weight,
                 &[model.num_k],
                 &[model.num_k],
                 embedding.num_i,
-            )?;
-            session.add(&result, &e_sc) // [num_k, num_i]
+            )
         } else if e_node_feats.shape()[0] == 4 * model.num_k {
-            let result = session.e3_linear(
+            session.e3_linear(
                 &e_node_feats,
                 &layer.product_linear_weight,
                 &[model.num_k, model.num_k],
                 &[model.num_k, model.num_k],
                 embedding.num_i,
-            )?;
-
-            let zero = Tensor::zeros(DType::F64, vec![3 * model.num_k, embedding.num_i])?;
-            let zero = &session.constant_from(zero)?;
-            let e_sc = &session.concatenate(&[&e_sc, zero], 0)?; // [4*num_k, num_i]
-
-            session.add(&result, e_sc) // [4*num_k, num_i]
+            )
         } else {
             panic!();
         }
     })?;
+
+    // ℎ^(𝑡+1)_𝑖,𝑘𝐿𝑀 in Eq. (12) in the paper
+    // Ref: mace.modules.blocks.EquivariantProductBasisBlock
+    let node_feats = runtime.with_eager_session(engine, |session| session.add(&result, &sc))?;
 
     Ok(node_feats)
 }
