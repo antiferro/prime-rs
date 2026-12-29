@@ -266,7 +266,7 @@ impl Embedding {
                 let a = session.mul(&bessel_weights, &lengths)?; // [num_n, num_e]
                 let a = session.sin(&a)?; // [num_n, num_e]
                 let a = session.div(&a, &lengths)?; // [num_n, num_e]
-                session.scale_real(&a, (2.0 / model.r_max).sqrt())? // [num_n, num_e] // 𝒆̃_RBF in the DimeNet paper
+                session.scale_real(&a, (2.0 / model.r_max).sqrt())? // [num_n, num_e] // 𝑒̃_RBF in the DimeNet paper
             };
 
             session.mul(&radial, &cutoff) // [num_n, num_e] // 𝑗^𝑛_0 in the notebook

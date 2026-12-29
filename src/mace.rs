@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::error::Error;
+use std::iter::zip;
 use std::sync::Arc;
 
 use tenferro_ad::{EagerRuntime, EagerTensor};
@@ -14,7 +15,7 @@ use crate::model::{Layer, Model};
 use crate::xyz::{Property, Structure};
 
 macro_rules! _tshow {
-    ($tensor:ident) => {
+    ($tensor:expr) => {
         println!("{} {}", line!(), stringify!($tensor));
         $tensor.tensor_read().as_tensor().unwrap().print().unwrap();
     };
@@ -139,6 +140,9 @@ fn evaluate(
     //   ```
     //   (2026-12-09)
 
+    let node_inter_es = Tensor::zeros(DType::F64, [embedding.num_i])?;
+    let mut node_inter_es = runtime.constant_from(node_inter_es)?;
+
     // W^(1)_kz in the paper
     // mace.modules.blocks.LinearNodeEmbeddingBlock
     let mut node_feats = runtime.with_eager_session(engine, |session| {
@@ -162,7 +166,7 @@ fn evaluate(
     })?;
 
     let mut node_feats_list = Vec::new();
-    for layer in model.layers.iter() {
+    for (t, layer) in zip(1.., model.layers.iter()) {
         // The second term of the RHS of Eq. (12) in the paper
         let e_sc = calculate_sc(&node_feats, layer, model, engine, runtime, &embedding)?;
         // 2nd layer OK (medium)
@@ -183,54 +187,48 @@ fn evaluate(
         // 2nd layer OK (medium) 2026-12-28
 
         node_feats_list.push(node_feats.clone());
+
+        node_inter_es = runtime.with_eager_session(engine, |session| {
+            let x = if t == 2 {
+                let x = session.e3_linear(
+                    &node_feats,
+                    &model.readouts_1_linear_1_weight,
+                    &[model.num_k],
+                    &[16],
+                    embedding.num_i,
+                )?;
+
+                let x = session.silu(&x)?; // [16, num_i]
+                let x = session.scale_real(&x, SILU_NORMALIZATION)?; // [16, num_i]
+
+                let x = session.e3_linear(
+                    &x,
+                    &model.readouts_1_linear_2_weight,
+                    &[16],
+                    &[1],
+                    embedding.num_i,
+                )?; // [1, num_i]
+
+                session.reshape(&x, [embedding.num_i])? // [num_i] // "e2[i]"
+            } else {
+                let x = session.e3_linear(
+                    &node_feats,
+                    &model.readouts_0_linear_weight,
+                    &[model.num_k, model.num_k], // TODO: It's actually &[model.num_k] for MACE-MP-0a, though the result is the same.
+                    &[1],
+                    embedding.num_i,
+                )?; // [1, num_i]
+                session.reshape(&x, [embedding.num_i])? // [num_i] // "e1[i]"
+            };
+            session.add(&node_inter_es, &x)
+        })?;
     }
-
-    // E^(1)_i before applying scale-shift
-    // mace.modules.blocks.LinearReadoutBlock
-    let node_inter_es = &runtime.with_eager_session(engine, |session| {
-        let x = session.e3_linear(
-            &node_feats_list[0],
-            &model.readouts_0_linear_weight,
-            &[model.num_k, model.num_k], // TODO: It's actually &[model.num_k] for MACE-MP-0a, though the result is the same.
-            &[1],
-            embedding.num_i,
-        )?; // [1, num_i]
-
-        session.reshape(&x, [embedding.num_i]) // [num_i]
-    })?;
-
-    // E^(2)_i before applying scale-shift
-    // mace.modules.blocks.NonLinearReadoutBlock
-    let node_inter_es = &runtime.with_eager_session(engine, |session| {
-        let x = session.e3_linear(
-            &node_feats_list[1],
-            &model.readouts_1_linear_1_weight,
-            &[model.num_k],
-            &[16],
-            embedding.num_i,
-        )?;
-
-        let x = session.silu(&x)?; // [16, num_i]
-        let x = session.scale_real(&x, SILU_NORMALIZATION)?; // [16, num_i]
-
-        let x = session.e3_linear(
-            &x,
-            &model.readouts_1_linear_2_weight,
-            &[16],
-            &[1],
-            embedding.num_i,
-        )?; // [1, num_i]
-
-        let x = session.reshape(&x, [embedding.num_i])?; // [num_i]
-
-        session.add(node_inter_es, &x)
-    })?;
 
     // E^(1)_i + E^(2)_i in the paper
     // mace.modules.blocks.ScaleShiftBlock
     let node_inter_es = runtime.with_eager_session(engine, |session| {
-        let x = session.mul(&model.scale, node_inter_es)?;
-        session.add(&x, &model.shift)
+        let x = session.mul(&model.scale, &node_inter_es)?; // "scale * (e1[i] + e2[i])"
+        session.add(&x, &model.shift) // "scale * (e1[i] + e2[i]) + shift"
     })?;
 
     // E_i = E^(0)_i + E^(1)_i + E^(2)_i in the paper
@@ -1199,7 +1197,6 @@ fn calculate_interaction(
 mod test {
     use super::*;
 
-    use std::iter::zip;
     use std::path::Path;
 
     use antiferro_safetensors::load_safetensors_permuted;
