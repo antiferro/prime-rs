@@ -1,14 +1,18 @@
-# MACE inference engine built on tenferro
+# A MACE inference engine
 
-I built a [MACE](https://github.com/ACEsuit/mace) inference engine from scratch.
-
-It’s built on [tenferro](https://github.com/tensor4all/tenferro-rs), a Rust-native tensor library.
+I attempted to build a [MACE](https://github.com/ACEsuit/mace) inference engine from scratch.
 
 > [!NOTE]
-> I made this project just for educational puropose.
-> I’m still actively working on it.
+> This project is _not_ affiliated with [MACE](https://github.com/ACEsuit/mace) and [ACEsuit](https://github.com/ACEsuit).
+>
+> This project is _not_ affiliated with [tenferro](https://github.com/tensor4all/tenferro-rs) and [tensor4all](https://github.com/tensor4all).
+
+> [!NOTE]
+> I worked on this project just for educational puropose (for me).
 > It has rough edges and _a lot_ of missing features.
-> **I don’t recommend using this project for an actual material study!**
+> **I advise agaist using this project for an actual material study.**
+>
+> Instead, I recommend well-maintained MACE inference engines such as [mace-torch](https://github.com/ACEsuit/mace) and [llmlip.rs](https://github.com/mizukami-group/llmlip.rs).
 
 ## Quickstart
 
@@ -52,31 +56,35 @@ Let’s evaluate the molecular energy and forces for each atom of a water molecu
 cargo run --release -- model.safetensors water.xyz output.xyz
 ```
 
-## Development
+## Limitations of my engine
 
-The engine is currently targeted specifically for MACE-MP-0a small model.
-The engine currently cannot handle periodic boundary condition.
-The engine currently can evaluate only total energy and force vectors. Other physical properties such as stress are not supported.
+- I tested this engine only for MACE-MP-0a small, medium, and large. I hardcoded e3nn tensor products that are needed for the three models. This engine may simply fail if it encounter an e3nn tensor products with unimplemented combination of irreps.
+- This engine can’t handle periodic boundary condition, thus essentially crystals are not supported. The information of PBC that’s present in an XYZ file will be simply ignored.
+- This engine can evaluate only total energy and force vectors. Other physical properties such as stress are not supported.
+- There are calculations involving Clebsch-Gordan coefficients during inference. For such calculations, this engine performs dense tensor multiplications. However, there may be computationally more efficent way to do so since CG coefficients are sparse tensors.
+- This engine loads CG coefficients (as `w3j` and `U_matrix`) from the model file. They actually don’t need to be loaded per model since they’re mathematical constants.
+- There are more limitations. There may be more limitations that I haven’t even noticed yet.
+
+These limitations are _not_ because of the software stack this project depends on (Rust, tenferro, etc.) _but_ because of my coding skill.
+Again, I advise agaist using this project for an actual material study.
+
+## Credits
+
+These are not formal academic acknowledgements.
+
+- [mace-torch](https://github.com/ACEsuit/mace) for reference implementation. I wrote code for this project by studying the source code of mace-torch.
+  - [_MACE: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields_](https://arxiv.org/pdf/2206.07697) (the MACE paper) for devising MACE. I wrote code for this project by referencing this paper.
+  - [_Deep Dive into the MACE Architecture_](https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU) (a Jupyter Notebook) for teaching me the internal of MACE inference.
+- [e3nn](https://github.com/e3nn/e3nn) for reference implementation. I wrote code for this project by studying the source code of e3nn.
+- [_Equivariant Graph Neural Networks with e3nn_](https://molssi-ai.github.io/e3nn-course/book/intro.html) (a website) for teaching me the internal of e3nn.
+- [llmlip.rs](https://github.com/mizukami-group/llmlip.rs) for inspiration: the idea of creating third-party MACE inference engine and doing so in Rust. Note that I did not take any code from llmlip.rs.
+- [tenferro](https://github.com/tensor4all/tenferro-rs) for providing me a tensor library in Rust. tenferro’s autodiff really helped for the calculation of force vector.
+
+## Development
 
 This is a hobby project of mine I started from scratch.
 
 - 2026-11-04: I started working on this project.
 - 2026-12-20: The engine finally can work from start to end.
 
-I referred the source code of <https://github.com/ACEsuit/mace> and e3nn to build this engine.
-Thanks to the authors of MACE and e3nn.
-
-This project is possible thanks to tenferro.
-tenferro's correctness, nn operations, einsum, eager autodiff, etc. really helped.
-
-Thanks to llmlip.rs for inspiration: the idea of crating third-party inference engine for MACE, in Rust.
-Note that I did not take any code from llmlip.rs.
-
-I’m studying machine learning interatomic potential (MLIP) at university.
-I use generative AI to aid studying it: coding, reading papers (<https://arxiv.org/abs/2205.06643>, etc.), discussion, etc.
-
-Although I wrote above that I use generative AI to code for my MLIP research, this project (prime-rs) and one of my other project ([xyz-js](https://github.com/antiferro/xyz-js), `.xyz` visualizer in JavaScript) are _the exception_: I did _not_ use generative AI to write code for the two projects.
-The two are my hobby projects.
-
-I did _not_ use generative AI to write code for this project.
-_writing code for this project_ includes, but is not limited to: writing `src/*.rs`, `*.py`, `Cargo.toml`, `requirements.txt`, `.gitignore`, `water.xyz`, and `README.md`; searching and reading documentation of tenferro, Rust, MACE, e3nn, ASE, PyTorch, Python, etc.; reading and debugging the original MACE implementation (mace-torch) and e3nn; any other tasks related to coding (managing git, running shell, etc.)
+I did not use generative AI to write code for this project.
