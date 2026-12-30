@@ -273,6 +273,7 @@ impl Structure {
         Ok(())
     }
 
+    #[allow(dead_code)] // Used by unit test.
     pub fn get_value(&self, target_key: &str) -> Option<&String> {
         for (key, value) in self.key_value_pairs.iter() {
             if key == target_key {
