@@ -3,6 +3,7 @@ use std::error::Error;
 use std::iter::zip;
 use std::sync::Arc;
 
+use antiferro_pretty::Pretty;
 use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{GatherConfig, SliceConfig, Tensor};
@@ -113,6 +114,121 @@ impl Embedding {
             runtime.variable_from(positions)? // [3 (x,y,z), num_i] // 𝒓_𝑖 in the paper
         };
 
+        // Lattice vectors
+        let (lattice_a, lattice_b, lattice_c) = {
+            // Periodic boundary condition
+            let pbc = match structure.get_value("pbc") {
+                None => vec![false, false, false],
+                Some(property) => {
+                    let mut pbc = Vec::new();
+                    for a in property.split_whitespace() {
+                        if a == "T" {
+                            pbc.push(true);
+                        } else if a == "F" {
+                            pbc.push(false);
+                        } else {
+                            return Err("`pbc` has unexpected value".into());
+                        }
+                    }
+
+                    if pbc.len() == 3 {
+                        pbc
+                    } else {
+                        return Err("`pbc` doesn’t have three values".into());
+                    }
+                }
+            };
+
+            let lattice = match structure.get_value("Lattice") {
+                None => {
+                    vec![
+                        f64::INFINITY,
+                        0.0,
+                        0.0,
+                        0.0,
+                        f64::INFINITY,
+                        0.0,
+                        0.0,
+                        0.0,
+                        f64::INFINITY,
+                    ]
+                }
+                Some(property) => {
+                    let mut lattice = Vec::new();
+                    for a in property.split_whitespace() {
+                        let a: f64 = a.parse()?;
+                        lattice.push(a);
+                    }
+
+                    if lattice.len() == 9 {
+                        lattice
+                    } else {
+                        return Err("`Lattice` doesn’t have nine values".into());
+                    }
+                }
+            };
+
+            let lattice_a = runtime.with_eager_session(engine, |session| {
+                let a = lattice[..3].to_vec();
+                let a = Tensor::from_vec_col_major([3], a)?;
+                let a = session.constant_from(a)?;
+                if pbc[0] {
+                    Ok(a)
+                } else {
+                    session.scale_real(&a, 1.0e9)
+                }
+            })?;
+
+            let lattice_b = runtime.with_eager_session(engine, |session| {
+                let a = lattice[3..6].to_vec();
+                let a = Tensor::from_vec_col_major([3], a)?;
+                let a = session.constant_from(a)?;
+                if pbc[1] {
+                    Ok(a)
+                } else {
+                    session.scale_real(&a, 1.0e9)
+                }
+            })?;
+
+            let lattice_c = runtime.with_eager_session(engine, |session| {
+                let a = lattice[6..].to_vec();
+                let a = Tensor::from_vec_col_major([3], a)?;
+                let a = session.constant_from(a)?;
+                if pbc[2] {
+                    Ok(a)
+                } else {
+                    session.scale_real(&a, 1.0e9)
+                }
+            })?;
+
+            (lattice_a, lattice_b, lattice_c)
+        };
+
+        let transitions = {
+            let mut list = Vec::new();
+            for a in [-1.0, 0.0, 1.0] {
+                for b in [-1.0, 0.0, 1.0] {
+                    for c in [-1.0, 0.0, 1.0] {
+                        list.push((a, b, c));
+                    }
+                }
+            }
+
+            let mut transitions = Vec::new();
+            for (a, b, c) in list {
+                let transition = runtime.with_eager_session(engine, |session| {
+                    let lattice_a = session.scale_real(&lattice_a, a)?;
+                    let lattice_b = session.scale_real(&lattice_b, b)?;
+                    let lattice_c = session.scale_real(&lattice_c, c)?;
+
+                    let transition = session.add(&lattice_a, &lattice_b)?;
+                    session.add(&transition, &lattice_c)
+                })?;
+                transitions.push(transition);
+            }
+            transitions
+        };
+
         // All atom pairs within the cutoff radius.
         //
         // This engine sorts the edges (pairs of `index_send` and `index_recv`) in ascending order,
@@ -125,49 +241,62 @@ impl Embedding {
         // Ref: mace.data.neighborhood
         //
         // TODO: Periodic boundary condition
-        let (num_e, edge_indices_send, edge_indices_recv) = {
+        let (num_e, edge_indices_send, edge_indices_recv, edge_transitions) = {
             let mut num_e = 0;
             let mut edge_indices_send_colmaj = Vec::new();
             let mut edge_indices_recv_colmaj = Vec::new();
+            let mut edge_transitions = Vec::new();
 
             for index_send in 0..num_i {
                 for index_recv in 0..num_i {
-                    if index_send == index_recv {
-                        continue;
-                    };
+                    for transition in transitions.iter() {
+                        if transition
+                            .tensor_read()
+                            .as_tensor()
+                            .unwrap()
+                            .as_slice::<f64>()?
+                            == [0.0, 0.0, 0.0]
+                            && index_send == index_recv
+                        {
+                            continue;
+                        };
 
-                    let r = runtime.with_eager_session(engine, |session| {
-                        let position_i = session.slice(
-                            &positions,
-                            SliceConfig {
-                                starts: vec![0, index_send],
-                                limits: vec![3, index_send + 1],
-                                strides: vec![1, 1],
-                            },
-                        )?;
-                        let position_j = session.slice(
-                            &positions,
-                            SliceConfig {
-                                starts: vec![0, index_recv],
-                                limits: vec![3, index_recv + 1],
-                                strides: vec![1, 1],
-                            },
-                        )?;
+                        let r = runtime.with_eager_session(engine, |session| {
+                            let position_i = session.slice(
+                                &positions,
+                                SliceConfig {
+                                    starts: vec![0, index_send],
+                                    limits: vec![3, index_send + 1],
+                                    strides: vec![1, 1],
+                                },
+                            )?;
 
-                        let x = session.sub(&position_j, &position_i)?;
-                        let x = session.reduce_sum_squares(&x, Some(&[0]))?;
-                        session.sqrt(&x)
-                    })?;
-                    let r = r.tensor_read().as_tensor().unwrap();
-                    let r: f64 = *r.get(&[0])?;
+                            let position_j = session.slice(
+                                &positions,
+                                SliceConfig {
+                                    starts: vec![0, index_recv],
+                                    limits: vec![3, index_recv + 1],
+                                    strides: vec![1, 1],
+                                },
+                            )?;
+                            let position_j = session.add(&position_j, transition)?;
 
-                    if r > model.r_max {
-                        continue;
+                            let x = session.sub(&position_j, &position_i)?;
+                            let x = session.reduce_sum_squares(&x, Some(&[0]))?;
+                            session.sqrt(&x)
+                        })?;
+                        let r = r.tensor_read().as_tensor().unwrap();
+                        let r: f64 = *r.get(&[0])?;
+
+                        if r > model.r_max {
+                            continue;
+                        }
+
+                        num_e += 1;
+                        edge_indices_send_colmaj.push(index_send as i32);
+                        edge_indices_recv_colmaj.push(index_recv as i32);
+                        edge_transitions.push(transition);
                     }
-
-                    num_e += 1;
-                    edge_indices_send_colmaj.push(index_send as i32);
-                    edge_indices_recv_colmaj.push(index_recv as i32);
                 }
             }
 
@@ -175,13 +304,37 @@ impl Embedding {
                 Tensor::from_vec_col_major(vec![num_e], edge_indices_send_colmaj)?;
             let edge_indices_recv =
                 Tensor::from_vec_col_major(vec![num_e], edge_indices_recv_colmaj)?;
+            let edge_transitions = runtime.with_eager_session(engine, |session| {
+                let mut list = Vec::new();
+                for edge_transition in edge_transitions.iter() {
+                    let item = edge_transition
+                        .tensor_read()
+                        .as_tensor()
+                        .unwrap()
+                        .duplicate()?;
+                    let item = session.constant_from(item)?;
+                    let item = session.reshape(&item, [3, 1])?;
+                    list.push(item);
+                }
+
+                let list: Vec<_> = list.iter().collect();
+                session.concatenate(&list, 1)
+            })?;
 
             (
                 num_e,                                     // N_edges in the paper
                 runtime.constant_from(edge_indices_send)?, // [num_e]
                 runtime.constant_from(edge_indices_recv)?, // [num_e]
+                edge_transitions,
             )
         };
+
+        edge_transitions
+            .tensor_read()
+            .as_tensor()
+            .unwrap()
+            .print()
+            .unwrap();
 
         // Ref: mace.modules.utils.get_edge_vectors_and_lengths
         let (lengths, unit_vectors) = {
@@ -210,7 +363,8 @@ impl Embedding {
                     },
                 )?; // [3 (x,y,z), num_e]
 
-                session.sub(&positions_recv, &positions_send) // [3 (x,y,z), num_e]
+                let vector = session.sub(&positions_recv, &positions_send)?; // [3 (x,y,z), num_e]
+                session.add(&vector, &edge_transitions)
             })?;
 
             let lengths = runtime.with_eager_session(engine, |session| {
