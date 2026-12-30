@@ -170,7 +170,7 @@ impl Embedding {
 
             let lattice_a = runtime.with_eager_session(engine, |session| {
                 let a = lattice[..3].to_vec();
-                let a = Tensor::from_vec_col_major([3], a)?;
+                let a = Tensor::from_vec_col_major([3, 1], a)?;
                 let a = session.constant_from(a)?;
                 if pbc[0] {
                     Ok(a)
@@ -181,7 +181,7 @@ impl Embedding {
 
             let lattice_b = runtime.with_eager_session(engine, |session| {
                 let a = lattice[3..6].to_vec();
-                let a = Tensor::from_vec_col_major([3], a)?;
+                let a = Tensor::from_vec_col_major([3, 1], a)?;
                 let a = session.constant_from(a)?;
                 if pbc[1] {
                     Ok(a)
@@ -192,7 +192,7 @@ impl Embedding {
 
             let lattice_c = runtime.with_eager_session(engine, |session| {
                 let a = lattice[6..].to_vec();
-                let a = Tensor::from_vec_col_major([3], a)?;
+                let a = Tensor::from_vec_col_major([3, 1], a)?;
                 let a = session.constant_from(a)?;
                 if pbc[2] {
                     Ok(a)
@@ -206,9 +206,9 @@ impl Embedding {
 
         let transitions = {
             let mut list = Vec::new();
-            for a in [-1.0, 0.0, 1.0] {
-                for b in [-1.0, 0.0, 1.0] {
-                    for c in [-1.0, 0.0, 1.0] {
+            for a in [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0] {
+                for b in [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0] {
+                    for c in [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0] {
                         list.push((a, b, c));
                     }
                 }
@@ -279,7 +279,10 @@ impl Embedding {
                                     strides: vec![1, 1],
                                 },
                             )?;
+                            // position_j.tensor_read().as_tensor().unwrap().print().unwrap();
+
                             let position_j = session.add(&position_j, transition)?;
+                            // position_j.tensor_read().as_tensor().unwrap().print().unwrap();
 
                             let x = session.sub(&position_j, &position_i)?;
                             let x = session.reduce_sum_squares(&x, Some(&[0]))?;
@@ -296,6 +299,16 @@ impl Embedding {
                         edge_indices_send_colmaj.push(index_send as i32);
                         edge_indices_recv_colmaj.push(index_recv as i32);
                         edge_transitions.push(transition);
+
+                        /*
+                        let v = transition.tensor_read().as_tensor().unwrap();
+                        println!(
+                            "e={num_e:8} {:8.3} {:8.3} {:8.3} r={r:8.3}",
+                            v.get::<f64>(&[0])?,
+                            v.get::<f64>(&[1])?,
+                            v.get::<f64>(&[2])?,
+                        );
+                        */
                     }
                 }
             }
@@ -305,6 +318,7 @@ impl Embedding {
             let edge_indices_recv =
                 Tensor::from_vec_col_major(vec![num_e], edge_indices_recv_colmaj)?;
             let edge_transitions = runtime.with_eager_session(engine, |session| {
+                /*
                 let mut list = Vec::new();
                 for edge_transition in edge_transitions.iter() {
                     let item = edge_transition
@@ -319,6 +333,8 @@ impl Embedding {
 
                 let list: Vec<_> = list.iter().collect();
                 session.concatenate(&list, 1)
+                */
+                session.concatenate(&edge_transitions, 1)
             })?;
 
             (
@@ -329,12 +345,12 @@ impl Embedding {
             )
         };
 
-        edge_transitions
-            .tensor_read()
-            .as_tensor()
-            .unwrap()
-            .print()
-            .unwrap();
+        // edge_transitions
+        //     .tensor_read()
+        //     .as_tensor()
+        //     .unwrap()
+        //     .print()
+        //     .unwrap();
 
         // Ref: mace.modules.utils.get_edge_vectors_and_lengths
         let (lengths, unit_vectors) = {
@@ -366,6 +382,16 @@ impl Embedding {
                 let vector = session.sub(&positions_recv, &positions_send)?; // [3 (x,y,z), num_e]
                 session.add(&vector, &edge_transitions)
             })?;
+
+            let v = vectors.tensor_read().as_tensor().unwrap();
+            for e in 0..num_e {
+                println!(
+                    "e={e:8} {:8} {:8} {:8}",
+                    v.get::<f64>(&[0, e])?,
+                    v.get::<f64>(&[1, e])?,
+                    v.get::<f64>(&[2, e])?,
+                );
+            }
 
             let lengths = runtime.with_eager_session(engine, |session| {
                 let a = session.reduce_sum_squares(&vectors, Some(&[0]))?;
