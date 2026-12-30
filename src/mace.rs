@@ -281,6 +281,8 @@ fn message_pass(
         } // [edge_irreps, num_i]
     })?;
 
+    //
+
     // 𝑅^(𝑡)_𝑘𝑙₁𝑙₂𝑙₃ in Eq. (8) in the paper.
     // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.conv_tp_weights
     let tp_weights = runtime.with_eager_session(engine, |session| {
@@ -395,7 +397,7 @@ fn message_pass(
 
     // 𝐴^(𝑡)_𝑖,𝑘𝑙₃𝑚₃ in the paper
     // Ref: mace.modules.blocks.RealAgnosticResidualInteractionBlock.{linear,reshape}
-    let node_feats_a = runtime.with_eager_session(engine, |session| {
+    let node_feats = runtime.with_eager_session(engine, |session| {
         let message = if message.tensor_read().as_tensor().unwrap().shape()[0] == 40 * model.num_k {
             session.e3_linear(
                 &message,
@@ -468,7 +470,7 @@ fn message_pass(
     // Ref: mace.modules.blocks.EquivariantProductBasisBlock.symmetric_contractions
     let result = runtime.with_eager_session(engine, |session| {
         let out1 = session.e3_product_0(
-            &node_feats_a,
+            &node_feats,
             &layer.symmetric_contractions_contractions_0_weights_max,
             &layer.symmetric_contractions_contractions_0_weights_0,
             &layer.symmetric_contractions_contractions_0_weights_1,
@@ -480,7 +482,7 @@ fn message_pass(
         let e_node_feats =
             if let Some(weights_max) = &layer.symmetric_contractions_contractions_1_weights_max {
                 let out3 = session.e3_product_1(
-                    &node_feats_a,
+                    &node_feats,
                     weights_max,
                     layer
                         .symmetric_contractions_contractions_1_weights_0

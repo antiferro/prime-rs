@@ -13,6 +13,7 @@ This scripts generates:
 from copy import deepcopy
 from pathlib import Path
 
+from ase.build import bulk
 from ase.collections import g2
 from ase.io import write
 from mace.calculators import mace_mp
@@ -37,7 +38,7 @@ def _generate_oracle_mp(name: str) -> None:
     tensors = {key: tensor.contiguous() for (key, tensor) in tensors.items()}
     save_file(tensors, _path.joinpath(f"mp-{name}.safetensors"))
 
-    images = list(g2)
+    images = [bulk("Cu"), bulk("Be")] + list(g2)
     for atoms in images:
         atoms.calc = deepcopy(calc)
         atoms.get_total_energy()
