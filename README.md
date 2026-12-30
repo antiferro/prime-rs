@@ -73,12 +73,12 @@ Again, I advise agaist using this project for an actual material study.
 These are not formal academic acknowledgements.
 
 - [mace-torch](https://github.com/ACEsuit/mace) for reference implementation. I wrote code for this project by studying the source code of mace-torch.
-  - [_MACE: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields_](https://arxiv.org/pdf/2206.07697) (the MACE paper) for devising MACE. I wrote code for this project by referencing this paper.
+  - [_MACE: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields_](https://arxiv.org/abs/2206.07697) (the MACE paper) for devising MACE. I wrote code for this project by referencing this paper.
   - [_Deep Dive into the MACE Architecture_](https://colab.research.google.com/drive/1AlfjQETV_jZ0JQnV5M3FGwAM2SGCl2aU) (a Jupyter Notebook) for teaching me the internal of MACE inference.
 - [e3nn](https://github.com/e3nn/e3nn) for reference implementation. I wrote code for this project by studying the source code of e3nn.
 - [_Equivariant Graph Neural Networks with e3nn_](https://molssi-ai.github.io/e3nn-course/book/intro.html) (a website) for teaching me the internal of e3nn.
 - [llmlip.rs](https://github.com/mizukami-group/llmlip.rs) for inspiration: the idea of creating third-party MACE inference engine and doing so in Rust. Note that I did not take any code from llmlip.rs.
-- [tenferro](https://github.com/tensor4all/tenferro-rs) for providing me a tensor library in Rust. tenferro’s autodiff really helped for the calculation of force vector.
+- [tenferro](https://github.com/tensor4all/tenferro-rs) for providing me a tensor library in Rust. tenferro’s autodiff really helped for the calculation of force vectors.
 
 ## Development
 
